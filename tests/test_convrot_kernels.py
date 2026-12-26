@@ -10,23 +10,23 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from krea2_intel_xpu.comfy_bridge import patch_comfyui_xpu_int8
-from krea2_intel_xpu.modules import (
+from xpu_fast_ops.comfy_bridge import patch_comfyui_xpu_int8
+from xpu_fast_ops.modules import (
 	Krea2FusedMMDiTBlock,
 	Krea2FusedQKVGateProj,
 	Krea2FusedSwiGLUMLP,
 	Krea2INT8ConvRotLinear,
 )
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
-from krea2_intel_xpu.reference import (
+from xpu_fast_ops.sycl_ext import load_sycl_ext
+from xpu_fast_ops.reference import (
 	build_regular_hadamard,
 	fast_regular_hadamard_radix4,
 	quantize_int8_convrot_weight_ref,
 	w8a8_convrot_linear_ref,
 )
-from krea2_intel_xpu.roofline import HARDWARE_SPECS, krea2_step_roofline
-from krea2_intel_xpu.runtime import probe_device
-from krea2_intel_xpu.triton_kernels import (
+from xpu_fast_ops.roofline import HARDWARE_SPECS, krea2_step_roofline
+from xpu_fast_ops.runtime import probe_device
+from xpu_fast_ops.triton_kernels import (
 	TRITON_AVAILABLE,
 	ActivationConvRotCache,
 	WeightTransposeCache,
@@ -576,8 +576,8 @@ def test_hybrid_v5_sycl_ext_and_mmdit_block_on_xpu() -> None:
 
 	# 4. Verify fused SYCL Strided QK-Norm + 3-Axis RoPE + Transpose matches PyTorch exact math!
 	if hasattr(ext, "head_rmsnorm_transpose_bf16"):
-		from krea2_intel_xpu.krea2_model import krea2_embed_nd
-		from krea2_intel_xpu.modules import _apply_krea2_rope
+		from xpu_fast_ops.krea2_model import krea2_embed_nd
+		from xpu_fast_ops.modules import _apply_krea2_rope
 
 		ids = torch.zeros(1, 32, 3, device=dev, dtype=torch.float32)
 		ids[0, :, 1] = torch.arange(32, device=dev) // 8
@@ -600,7 +600,7 @@ def test_hybrid_v5_sycl_ext_and_mmdit_block_on_xpu() -> None:
 def test_fast_pinned_reader_and_uma_engine_streaming(tmp_path, lazy, monkeypatch) -> None:
 	"""Verify FastPinnedSafetensorsReader & Krea2UMAEngine async double-buffer streaming on a tiny 4-block safetensors."""
 	from safetensors.torch import save_file
-	from krea2_intel_xpu.loader import FastPinnedSafetensorsReader, Krea2UMAEngine
+	from xpu_fast_ops.loader import FastPinnedSafetensorsReader, Krea2UMAEngine
 
 	dev = _detect_accel_device() or "cpu"
 	dim, kv_dim, h_dim = 256, 256, 512
@@ -644,7 +644,7 @@ def test_fast_pinned_reader_and_uma_engine_streaming(tmp_path, lazy, monkeypatch
 	assert out.shape == (1, 8, dim) and torch.isfinite(out).all()
 	assert st["resident_blocks"] == 2 and st["streamed_blocks"] == 2
 	assert not eng._pending
-	from krea2_intel_xpu import loader
+	from xpu_fast_ops import loader
 	for available, expected in [(1,1), (12,4 if lazy else 3), (1,1)]:
 		monkeypatch.setattr(loader, "query_host_memory", lambda: loader.HostMemorySnapshot(32, available, available, 50))
 		assert eng.rebalance(3,3) == expected
@@ -696,20 +696,20 @@ def test_comfy_bridge_env_controls_scope_and_probe_no_duplicate_patch(monkeypatc
 	import sys
 	import types
 
-	from krea2_intel_xpu.comfy_bridge import (
+	from xpu_fast_ops.comfy_bridge import (
 		_check_int8_linear_supported,
 		_check_rms_modulated_supported,
 		get_xpu_bridge_config,
 		patch_comfyui_xpu_int8,
 	)
-	from krea2_intel_xpu.sycl_ext import is_sycl_ext_available, load_sycl_ext
+	from xpu_fast_ops.sycl_ext import is_sycl_ext_available, load_sycl_ext
 
 	# 1. KREA2_XPU_BACKEND=triton forces load_sycl_ext() -> None cleanly; sycl_only declines when ext absent
 	monkeypatch.setenv("KREA2_XPU_BACKEND", "triton")
 	assert load_sycl_ext() is None
 	assert not is_sycl_ext_available()
 	monkeypatch.setenv("KREA2_XPU_BACKEND", "sycl_only")
-	monkeypatch.setattr("krea2_intel_xpu.comfy_bridge.is_sycl_ext_available", lambda: False)
+	monkeypatch.setattr("xpu_fast_ops.comfy_bridge.is_sycl_ext_available", lambda: False)
 	assert not _check_int8_linear_supported({"x": torch.randn(4, 256), "weight": torch.zeros(256, 256, dtype=torch.int8)})[0]
 	monkeypatch.delenv("KREA2_XPU_BACKEND", raising=False)
 
@@ -761,7 +761,7 @@ def test_comfy_bridge_env_controls_scope_and_probe_no_duplicate_patch(monkeypatc
 
 def test_comfy_bridge_fused_swiglu_rms_norm_and_rms_modulated_parity() -> None:
 	"""Verify comfy_bridge int8_linear (swiglu, rms_norm, scalar scale, residual) and int8_linear_rms_modulated (+1 contract)."""
-	from krea2_intel_xpu.comfy_bridge import _build_kitchen_backend_module
+	from xpu_fast_ops.comfy_bridge import _build_kitchen_backend_module
 
 	dev = _detect_accel_device() or "cpu"
 	mod = _build_kitchen_backend_module()
@@ -813,7 +813,7 @@ def test_comfy_bridge_fused_swiglu_rms_norm_and_rms_modulated_parity() -> None:
 
 def test_sage_attention_cpu_fallback_and_env_toggle(monkeypatch) -> None:
 	"""Verify KREA2_XPU_SAGE_ATTN env toggle, CPU SDPA fallback, and Block-0 QK-Norm outlier guard."""
-	from krea2_intel_xpu.sage_attn_xpu import is_sage_attn_enabled, sage_attention_xpu
+	from xpu_fast_ops.sage_attn_xpu import is_sage_attn_enabled, sage_attention_xpu
 
 	monkeypatch.setenv("KREA2_XPU_SAGE_ATTN", "0")
 	assert not is_sage_attn_enabled()
@@ -851,9 +851,9 @@ def test_sage_attention_cpu_fallback_and_env_toggle(monkeypatch) -> None:
 def test_v7_sycl_kernels_and_sage_attention_on_xpu() -> None:
 	"""Verify v6/v7 SYCL kernels (transpose_2d_i8, bmd->bhm bf16/fp16, sigmoid_gate_bhm,
 	head_rmsnorm_rope_quant_perblock_i8, quant_perblock_bhm_i8) and Triton-XPU SageAttention parity."""
-	from krea2_intel_xpu.krea2_model import krea2_embed_nd
-	from krea2_intel_xpu.modules import _apply_krea2_rope
-	from krea2_intel_xpu.sage_attn_xpu import is_sage_attn_enabled, sage_attention_prequant_xpu, sage_attention_xpu
+	from xpu_fast_ops.krea2_model import krea2_embed_nd
+	from xpu_fast_ops.modules import _apply_krea2_rope
+	from xpu_fast_ops.sage_attn_xpu import is_sage_attn_enabled, sage_attention_prequant_xpu, sage_attention_xpu
 
 	dev = torch.device("xpu")
 	ext = load_sycl_ext()
@@ -930,7 +930,7 @@ def test_v7_sycl_kernels_and_sage_attention_on_xpu() -> None:
 
 	# 5. Bit-exact SYCL NHWC BF16 VAE RMSNorm + SiLU LUT (C in {96, 192, 384})
 	if hasattr(ext, "vae_rmsnorm_silu_nhwc_bf16"):
-		from krea2_intel_xpu.vae_fast import _RMSNorm2d
+		from xpu_fast_ops.vae_fast import _RMSNorm2d
 
 		with torch.no_grad():
 			for c in (96, 192, 384):
@@ -947,7 +947,7 @@ def test_v7_sycl_kernels_and_sage_attention_on_xpu() -> None:
 
 	# 6. MOSS-Image SiTU + RHT256 (including +-1e4 extremes!) + ComfyUI input_act="situ" + Half-Split RoPE!
 	if hasattr(ext, "situ_rht256_quant") and hasattr(ext, "head_rmsnorm_halfrope_quant_perblock_i8"):
-		from krea2_intel_xpu.comfy_bridge import _build_kitchen_backend_module
+		from xpu_fast_ops.comfy_bridge import _build_kitchen_backend_module
 
 		hg = torch.randn(16, 16384, device=dev, dtype=torch.bfloat16) * 2.0
 		hg[0, 0] = 1e4
@@ -1018,7 +1018,7 @@ def test_convrot_space_online_lora_identity() -> None:
 	torch.manual_seed(7)
 	x = torch.randn(256, 1024, device=dev, dtype=torch.bfloat16) * 0.5
 	w = torch.randn(1024, 1024, device=dev, dtype=torch.float32) * 0.02
-	# Deliberately test ultra-small DMD-scale LoRA delta (||dW||/||W|| ~ 3e-4, 20x below INT8 rounding!)
+	# A small update can disappear without noticeably changing the full-output cosine.
 	a = torch.randn(64, 1024, device=dev, dtype=torch.float32) * 0.002
 	b = torch.randn(1024, 64, device=dev, dtype=torch.float32) * 0.002
 
@@ -1027,5 +1027,13 @@ def test_convrot_space_online_lora_identity() -> None:
 	wq, ws = quantize_rowwise_int8(rotate_convrot_rows(w))
 	adapter = ConvRotOnlineLoRA.from_lora_ab(a, b, strength=1.0, alpha=64.0)
 	y_online = ext.onednn_w8a8_gemm(xq, wq, xs, ws, None, None, True, True)
+	# Compare the adapter in isolation. A disabled branch passes the total-output
+	# cosine below, but gives a relative error of 1.0 against this reference.
+	delta_ref = x.float() @ a.T @ b.T
+	delta = torch.zeros_like(y_online)
+	adapter.apply_into(delta, xq, xs)
+	assert (delta.float() - delta_ref).norm() / delta_ref.norm() < 0.03
+	before = y_online.clone()
 	adapter.apply_into(y_online, xq, xs)
+	assert not torch.equal(y_online, before)
 	assert F.cosine_similarity(y_online.float().flatten(), y_ref.float().flatten(), dim=0).item() > 0.9995
