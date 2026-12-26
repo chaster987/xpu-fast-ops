@@ -6,10 +6,9 @@
 
 [Quick Start](#quick-start) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
-![A woman with a transparent umbrella overlooking a hillside city lit by lanterns in the rain](benchmarks/rainy-city-682.png)
+![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](benchmarks/hero-seaside-train.jpg)
 
-*Krea 2 12B · Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) · 1536 × 1024 · 6 steps · seed 682*
-**48.29 s** cold launch to PNG · **27.04 s** warm session (4-step v7 SageAttention: **15.37 s** best / **16.46 s** ABBA avg) · [Original PNG](benchmarks/rainy-city-682.png) · [Run log & SHA-256](P1-B390.md)
+*Generated locally on Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) with `xpu-fast-ops` · Krea 2 12B (`15.37 s` 4-step / `27.04 s` 6-step warm · [Rainy City run log & SHA-256](P1-B390.md)) & MOSS-Image 5B (`7.67–8.93 s` @ `1024²` / `9.34–13.58 s` @ `1536×1024`)*
 
 ---
 
