@@ -1004,3 +1004,37 @@ def test_v7_sycl_kernels_and_sage_attention_on_xpu() -> None:
 			                       kb * cos_m.unsqueeze(-2) + ka * sin_m.unsqueeze(-2)], dim=-1).transpose(1, 2)
 			ref_m = F.scaled_dot_product_attention(q_rot_ref.bfloat16(), k_rot_ref.bfloat16(), vm4.transpose(1, 2).contiguous())
 			assert F.cosine_similarity(out_m.float().flatten(), ref_m.float().flatten(), dim=0).item() > 0.999
+
+
+@pytest.mark.skipif(not (hasattr(torch, "xpu") and torch.xpu.is_available()), reason="Intel XPU required for ConvRot-space online LoRA test")
+def test_convrot_space_online_lora_identity() -> None:
+	"""Verify orthogonal ConvRot-Space Zero-Copy Online LoRA: y A^T B^T == (y H)(A H)^T B^T."""
+	ext = load_sycl_ext()
+	if ext is None:
+		pytest.skip("Native SYCL extension not built")
+	from krea2_intel_xpu.triton_kernels import build_regular_hadamard
+
+	dev = torch.device("xpu")
+	torch.manual_seed(7)
+	x = torch.randn(256, 1024, device=dev, dtype=torch.bfloat16) * 0.5
+	w = torch.randn(1024, 1024, device=dev, dtype=torch.float32) * 0.02
+	# Deliberately test ultra-small DMD-scale LoRA delta (||dW||/||W|| ~ 3e-4, 20x below INT8 rounding!)
+	a = torch.randn(64, 1024, device=dev, dtype=torch.float32) * 0.002
+	b = torch.randn(1024, 64, device=dev, dtype=torch.float32) * 0.002
+	h256 = build_regular_hadamard(256, device=dev, dtype=torch.float32)
+
+	def rot(m: torch.Tensor) -> torch.Tensor:
+		return (m.view(m.shape[0], -1, 256) @ h256).view_as(m)
+
+	def qrow(m: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+		s = (m.abs().amax(dim=-1, keepdim=True) / 127.0).clamp(min=1e-12)
+		return (m / s).round().clamp(-128, 127).to(torch.int8).contiguous(), s.reshape(-1).contiguous()
+
+	y_ref = (x.float() @ (w + b @ a).T).to(torch.bfloat16)
+	xq, xs = ext.rht256_quant(x)
+	wq, ws = qrow(rot(w))
+	aq, as_ = qrow(rot(a))
+	y_online = ext.onednn_w8a8_gemm(xq, wq, xs, ws, None, None, True, True)
+	h_on = ext.onednn_w8a8_gemm(xq, aq, xs, as_, None, None, True, True)
+	y_online.addmm_(h_on, b.to(torch.bfloat16).t())
+	assert F.cosine_similarity(y_online.float().flatten(), y_ref.float().flatten(), dim=0).item() > 0.9995
