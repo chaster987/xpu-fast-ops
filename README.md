@@ -4,44 +4,12 @@
 
 `xpu-fast-ops` closes a critical systems gap in the PyTorch XPU / ComfyUI ecosystem: bringing near-roofline **INT8 ConvRot GEMMs (`87–89%` of Arc B390's 120 TOPS ceiling)**, **Triton-XPU Per-Block INT8 `SageAttention` (`44–50.4 TFLOPs`)**, **ConvRot-Space Zero-Copy Online LoRA**, and **zero-swap 32 GB UMA inference** to Intel Arc integrated and discrete GPUs—both as a drop-in **ComfyUI / `comfy-kitchen` XPU backend** and as standalone multi-model engines for **MOSS-Image 5B** and **Krea 2 12B**.
 
-[Showcase](#real-hardware-showcase-intel-arc-b390) · [Technical Highlights](#core-engineering-innovations) · [Quick Start](#quick-start) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
+[Quick Start](#quick-start) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
----
+![A woman with a transparent umbrella overlooking a hillside city lit by lanterns in the rain](benchmarks/rainy-city-682.png)
 
-## Real-Hardware Showcase (Intel Arc B390)
-
-All images below were generated **100% locally on an Intel Arc B390 integrated GPU (Xe3, 32 GB shared memory, Windows 11)** with real measured end-to-end timings (no cherry-picked synthetic kernels, no cloud offload):
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="benchmarks/moss-conservatory-6step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 6-step stained-glass conservatory with volumetric god rays" />
-      <br />
-      <b>MOSS-Image 5B · 1536×1024 · 6 steps (Online ConvRot LoRA)</b><br />
-      <code>12.51 s</code> denoise + <code>1.07 s</code> BF16 VAE = <b><code>13.58 s</code> total</b> (5-step: <b><code>11.32 s</code></b>)
-    </td>
-    <td width="50%" align="center">
-      <img src="benchmarks/moss-poster-8step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 8-step bilingual Chinese and English cyberpunk poster" />
-      <br />
-      <b>MOSS-Image 5B · 1536×1024 · 8 steps · Bilingual CN/EN Typography</b><br />
-      <code>16.10 s</code> denoise + <code>0.85 s</code> BF16 VAE = <b><code>16.96 s</code> total</b> · <b>100% zero typos</b>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="benchmarks/moss-note-7step-1024.jpg" alt="MOSS-Image 5B 1024x1024 7-step photorealistic handwritten Chinese sticky note" />
-      <br />
-      <b>MOSS-Image 5B · 1024×1024 · 7 steps · Handwritten Chinese</b><br />
-      <code>8.37 s</code> denoise + <code>0.56 s</code> BF16 VAE = <b><code>8.93 s</code> total</b> (6-step: <b><code>7.67 s</code></b>) · 27/27 chars exact
-    </td>
-    <td width="50%" align="center">
-      <img src="benchmarks/rainy-city-682.png" alt="Krea 2 12B 1536x1024 6-step rainy hillside city anime key visual" />
-      <br />
-      <b>Krea 2 12B · 1536×1024 · 6 steps (seed 682)</b><br />
-      <b><code>27.04 s</code></b> warm / <code>48.29 s</code> cold launch · <a href="P1-B390.md">Run log &amp; SHA-256</a> (4-step v7: <b><code>15.37 s</code></b>)
-    </td>
-  </tr>
-</table>
+*Krea 2 12B · Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) · 1536 × 1024 · 6 steps · seed 682*
+**48.29 s** cold launch to PNG · **27.04 s** warm session (4-step v7 SageAttention: **15.37 s** best / **16.46 s** ABBA avg) · [Original PNG](benchmarks/rainy-city-682.png) · [Run log & SHA-256](P1-B390.md)
 
 ---
 
@@ -136,6 +104,29 @@ Copy or symlink this repo into `ComfyUI/custom_nodes/xpu-fast-ops` (no `COMFY_KI
 ## MOSS-Image 5B Sub-10s End-to-End Benchmarks
 
 Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_image_sft_int8_convrot.safetensors` `5.41 GB` 42/42 resident in `5.08 GiB` XPU, `qwen3.5_9b_int8_convrot.safetensors` streaming at `~0.3 GiB` peak XPU, `flux2-vae_small.safetensors` `0.25 GB` in `channels_last` BF16):
+
+<table>
+  <tr>
+    <td width="34%" align="center">
+      <img src="benchmarks/moss-conservatory-6step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 6-step volumetric god rays" />
+      <br />
+      <b>1536×1024 · 6 steps · <code>13.58 s</code></b><br />
+      <sub>5-step: <code>11.32 s</code> · Online ConvRot LoRA</sub>
+    </td>
+    <td width="34%" align="center">
+      <img src="benchmarks/moss-poster-8step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 8-step bilingual poster" />
+      <br />
+      <b>1536×1024 · 8 steps · <code>16.96 s</code></b><br />
+      <sub>Bilingual CN/EN · 100% zero typos</sub>
+    </td>
+    <td width="32%" align="center">
+      <img src="benchmarks/moss-note-7step-1024.jpg" alt="MOSS-Image 5B 1024x1024 7-step handwritten Chinese" />
+      <br />
+      <b>1024×1024 · 7 steps · <code>8.93 s</code></b><br />
+      <sub>6-step: <code>7.67 s</code> · 27/27 CN chars exact</sub>
+    </td>
+  </tr>
+</table>
 
 ### 1. Sub-10s Distilled Modes (8-Step DMD LoRA `strength=0.7, shift=5.0, CFG=1.0`, Online ConvRot LoRA)
 
