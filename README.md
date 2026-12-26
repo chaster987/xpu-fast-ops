@@ -2,9 +2,9 @@
 
 **Open-source native SYCL 2020 + Intel oneDNN + Triton-XPU operator and inference stack for quantized DiT & VLM models on Intel Arc GPUs (Xe2 / Xe3).**
 
-`xpu-fast-ops` closes a critical systems gap in the PyTorch XPU / ComfyUI ecosystem: bringing near-roofline **INT8 ConvRot GEMMs (`87–89%` of Arc B390's 120 TOPS ceiling)**, **Triton-XPU Per-Block INT8 `SageAttention` (`44–50.4 TFLOPs`)**, **ConvRot-Space Zero-Copy Online LoRA**, and **zero-swap 32 GB UMA inference** to Intel Arc integrated and discrete GPUs—both as a drop-in **ComfyUI / `comfy-kitchen` XPU backend** and as standalone multi-model engines for **MOSS-Image 5B** and **Krea 2 12B**.
+`xpu-fast-ops` closes a critical systems gap in the PyTorch XPU / ComfyUI ecosystem: bringing near-roofline **INT8 ConvRot GEMMs (`87–89%` of Arc B390's 120 TOPS ceiling)**, **Triton-XPU Per-Block INT8 `SageAttention` (`44–50.4 TFLOPs`)**, **ConvRot online LoRA**, and **zero-swap 32 GB UMA inference** to Intel Arc integrated and discrete GPUs—both as a drop-in **ComfyUI / `comfy-kitchen` XPU backend** and as standalone multi-model engines for **MOSS-Image 5B** and **Krea 2 12B**.
 
-[Quick Start](#quick-start) · [ConvRot Online LoRA](#featured-innovation-convrot-space-zero-copy-online-lora) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
+[Quick Start](#quick-start) · [ConvRot Online LoRA](#convrot-online-lora-on-intel-xpu) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
 ![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](benchmarks/hero-seaside-train.jpg)
 
@@ -12,21 +12,17 @@
 
 ---
 
-## Featured Innovation: ConvRot-Space Zero-Copy Online LoRA
+## ConvRot Online LoRA on Intel XPU
 
-> **A model-agnostic technique ([`xpu_fast_ops/convrot_lora.py`](xpu_fast_ops/convrot_lora.py)) applicable to MOSS-Image 5B, Krea 2 12B, and any INT8 ConvRot DiT or LLM.**
+**[ConvRot online LoRA](xpu_fast_ops/convrot_lora.py)** shares the rotated INT8 input and its row scales between the backbone and the adapter. The [MOSS-Image implementation](xpu_fast_ops/moss/dit.py) runs the down-projection through oneDNN W8A8 and accumulates the BF16 up-projection in place with `addmm_`. This keeps the base weights unchanged and avoids a second full-width, unrotated BF16 input.
 
-Modern distillation & fine-tuning LoRAs (such as 8-step DMD LoRAs) have **extremely small weight deltas** (`||ΔW|| / ||W|| = 0.0001–0.0004`—**20× smaller than an INT8 or BF16 rounding step**), creating a classic dilemma for quantized fused-kernel inference:
+For an orthogonal block transform $H$, the unquantized update satisfies
 
-$$y A^T B^T = (y H)(A H)^T B^T \qquad (H = H^T,\; H H^T = I)$$
+$$X A^T B^T = (X H)(A H)^T B^T, \qquad H H^T = I.$$
 
-| Approach on INT8 ConvRot Models | Fused SYCL Kernels Preserved? | Ultra-Small DMD Delta Preserved? | Real Arc B390 Result (`MOSS-Image 5B`, 8 steps) |
-| :--- | :---: | :---: | :--- |
-| **Merge LoRA into INT8 (`W_q + B@A`)** | Yes | **No** (rounded to zero!) | Collapses to milky fog (`1.5/10`, `cos = 0.438`, `14.0 dB` PSNR) |
-| **Conventional Unmerged Online LoRA** | **No** (must materialize unrotated BF16 `y` to DRAM) | Yes | Breaks `RMSNorm+RHT`, `BHM+RHT`, `SiTU/SwiGLU+RHT` fusion |
-| **`xpu-fast-ops` ConvRot-Space Online LoRA** 🏆 | **100% Yes (0 unrotated copies!)** | **100% Yes (`cos = 0.99992` vs FP32)** | **`9.5/10` quality · `30 ms` for all 42 `A` projs · `7.67–8.93 s` (`1024²`) / `9.34–13.58 s` (`1536×1024`)** |
+We rotate $A$ once at load time and quantize its rows. Quantization and BF16 rounding still introduce error. MOSS packs Q/K/V and runs four down-projection GEMMs per block across 42 blocks. Other models need matching rotation groups, layouts and integration.
 
-**How it works:** At load time, only the tiny `lora_down` matrix `A [rank, K]` is rotated by the same Regular Hadamard `H_256` (`A_rot = A @ H_256`) and row-quantized to INT8. At inference time, every layer **directly reuses the rotated INT8 activation `(x_q, x_scale)` already produced by our fused SYCL kernels** via Intel oneDNN INT8 GEMM (`30 ms` total across all 42 layers), while keeping `B` in BF16 and accumulating in-place with `addmm_` (`2.11×` faster than `mm + add_`). Works with hot-swappable style/character/distillation LoRAs on **both MOSS-Image 5B and Krea 2 12B** without ever re-quantizing the base model.
+Related implementations include [RunningHub's H3 INT8 pipeline](https://github.com/RH-RunningHub/RH-H3-Infinite/blob/a277e845b2b7441b8648207495296f6715dd2298/kernels/h3_native/h3_int8_pipeline.cu#L95-L102), which also quantizes the rank-space projection, and [Unsloth Studio's expanded INT8 columns](https://github.com/unslothai/unsloth/pull/26434). Our Intel XPU path keeps the rank-space result and the up-projection in BF16 and preserves the backbone's matrix layout.
 
 ---
 
@@ -36,7 +32,7 @@ $$y A^T B^T = (y H)(A H)^T B^T \qquad (H = H^T,\; H H^T = I)$$
 | :--- | :--- | :--- |
 | **1. Native SYCL 2020 + Intel oneDNN v3.11.2** | PyTorch XPU eager INT8/ConvRot suffers huge DRAM round-trips, `bfloat16` SPIR-V missing ops, and `4×` slower transposed-copy GEMMs. | **2 KB Ping-Pong SLM** fused SYCL kernels (`rht256_quant`, `rmsnorm_adaln_rht256`, `swiglu_rht256`, `situ_rht256`, zero-copy 4D `rht256_bhm_quant` & `sigmoid_gate_bhm`, `64×64` SLM `transpose_2d_i8`, NHWC BF16 VAE RMSNorm+SiLU) + cached `dnnl::stream` `s8→bf16` post-ops hitting **`104–107 TOPS` (87–89% of Arc B390's 120 TOPS peak)** and **`119×` faster AOT startup**. |
 | **2. Triton-XPU Per-Block INT8 `SageAttention`** | oneDNN BF16 SDPA dominates long-sequence DiT steps (`1536×1024`, `M=6232`). | Custom Xe2/Xe3 `tl.make_tensor_descriptor` + `grf_mode="256"` INT8 `SageAttention` paired with fused SYCL `QK-Norm + 3/4-Axis RoPE + exact FP32 K-Mean Smooth + Per-Block INT8`, reaching **`44–50.4 TFLOPs` (`1.56×–1.88×` vs oneDNN SDPA)** with zero-sync outlier auto-guard (`34.74 dB` PSNR on Krea 2). |
-| **3. ConvRot-Space Zero-Copy Online LoRA** | Ultra-small DMD distillation LoRAs (`\|\|ΔW\|\|/\|\|W\|\| = 0.0001–0.0004`, **20× smaller than INT8/BF16 rounding**) are erased to fog (`1.5/10`) if merged into INT8, while naive unmerged LoRA breaks fused SYCL kernels by materializing unrotated BF16 activations. | Exploits orthogonal invariance $y A^T B^T = (y H)(A H)^T B^T$: pre-rotates & row-quantizes only tiny `lora_down` (`A_rot = A @ H_256`) at load time, then **directly reuses the rotated INT8 `(xq, xs)` already produced by all 4 fused SYCL kernels**—**0 unrotated copies, `30 ms` total for all 42 `A` projections**, BF16 in-place `addmm_` (`2.11×` vs `mm+add_`), taking MOSS-Image 5B from `~120 s` down to **`7.67–8.93 s`** (`1024²`) and **`9.34–13.58 s`** (`1536×1024`). |
+| **3. ConvRot online LoRA** | Requantizing a merged adapter can obscure small updates. | Share the backbone’s rotated INT8 codes and scales, then accumulate the adapter with a BF16 up-projection. |
 | **4. 32 GB UMA Systems Engineering** | Windows WDDM cold `mmap` stalls (`0.82 GB/s`) and 32 GB UMA commit pressure trigger pagefile thrashing and GPU clock throttling. | `FastPinnedSafetensorsReader` (**`52.5 GB/s`** pinned DMA, `3.17×` cold NVMe), dynamic resident/streaming `Krea2UMAEngine`, **layer-streaming `Qwen3.5-9B` hybrid GatedDeltaNet (`~0.3 GiB` peak XPU)** with subprocess RAM reclamation & permanent negative-prompt cache, Chebyshev **Spectrum** forecasting (`1.87×` on undistilled 25-step CFG=3), and **`16.7×` faster `channels_last` BF16 `FLUX.2` VAE** (`9.39 s → 0.56 s`, `48.05 dB` PSNR vs FP32). |
 
 ---
@@ -44,7 +40,7 @@ $$y A^T B^T = (y H)(A H)^T B^T \qquad (H = H^T,\; H H^T = I)$$
 ## Upstream and Ecosystem Impact
 
 - **Upstream `Comfy-Org/comfy-kitchen` PR [#443](https://github.com/Comfy-Org/comfy-kitchen/pull/443)**: Identified and fixed a `4.12×` INT8 GEMM layout regression (`qweight.t().contiguous()` vs zero-copy `qweight.t()` view) affecting both NVIDIA cuBLASLt IMMA (`35.4 vs 8.6 TOPS`) and Intel oneDNN `format_tag::ba`. Standalone 30-line reproducer in [`patches/repro_4x_tn_layout_bug.py`](patches/repro_4x_tn_layout_bug.py).
-- **Drop-In ComfyUI / `comfy-kitchen` Backend**: Covers **100% of `comfy-kitchen`'s 5 `input_act` modes** (`none`, `gelu_tanh`, `swiglu`, `situ`, `rms_norm`) with version-resilient `FunctionConstraints`, clean fallback to `ComfyUI-OmniXPU` / `triton` / `eager`, and full backward compatibility with former `krea2-intel-xpu` imports & `KREA2_XPU_*` env vars.
+- **Drop-In ComfyUI / `comfy-kitchen` Backend**: Covers **100% of `comfy-kitchen`'s 5 `input_act` modes** (`none`, `gelu_tanh`, `swiglu`, `situ`, `rms_norm`) with version-resilient `FunctionConstraints`, clean fallback to `ComfyUI-OmniXPU` / `triton` / `eager`, and full backward compatibility with former `krea2_intel_xpu` imports & `KREA2_XPU_*` env vars.
 - **Companion Xe3 ESIMD Hardware Lab**: [`chaster987/krea2-xe3-esimd`](https://github.com/chaster987/krea2-xe3-esimd) documents raw Xe3 register `dpas.s8` (`118.97 TOPS`), 2D copy (`125.58 GB/s`), and empirical proofs of where oneDNN / Triton-XPU beat hand-written ESIMD.
 
 ---
@@ -71,7 +67,7 @@ Set `KREA2_VENV` (your PyTorch XPU venv) and `KREA2_CACHE_DIR` (defaults to `D:\
 ```cmd
 scripts\build_sycl_ext_win.cmd
 scripts\activate_xpu_env.cmd
-python -m pytest -v tests\test_convrot_kernels.py
+python -m pytest -v tests
 python scripts\smoke_krea2_b390.py
 ```
 > **Windows 11 Tip**: Load VS 2022 `vcvars64.bat` (`cl.exe` for Triton-XPU) and do **not** run Intel oneAPI `setvars.bat` in the same PyTorch shell (avoids SYCL runtime DLL version clashes between oneAPI and PyTorch's bundled `sycl9.dll`). `scripts/activate_xpu_env.cmd` handles this automatically.
@@ -84,7 +80,7 @@ python scripts\download_moss_weights.py --te int8
 :: Undistilled 25-step CFG=3 with Spectrum Turbo (~29.7 s @ 1024x1024)
 python scripts\generate_moss_xpu.py --prompt "A sleek futuristic poster reading: 开源原生算子引擎 xpu-fast-ops" --steps 25 --cfg 3.0 --spectrum-consec 1 --cfg-stop 0.88
 
-:: Sub-10s mode with 8-step DMD LoRA via ConvRot-Space Zero-Copy Online LoRA (~8.9 s @ 1024^2, ~11.3 s @ 1536x1024)
+:: Sub-10s mode with 8-step DMD LoRA via ConvRot online LoRA (~8.9 s @ 1024^2, ~11.3 s @ 1536x1024)
 python scripts\generate_moss_xpu.py --prompt "Masterpiece widescreen 2D anime..." --width 1536 --height 1024 --steps 6 --cfg 1.0 --lora D:\moss-image-cache\models\loras\moss_8step_dmd_lora_latest.safetensors --lora-strength 0.7
 ```
 
@@ -104,14 +100,26 @@ Or launch **`Krea2-Session.cmd`** for an interactive resident session (prompt LR
 ### 4. ComfyUI / `comfy-kitchen` Integration (General XPU INT8 Backend)
 Copy or symlink this repo into `ComfyUI/custom_nodes/xpu-fast-ops` (no `COMFY_KITCHEN_ENABLE_TRITON_WINDOWS=1` needed), **or** `pip install -e . --no-build-isolation` and call `register_comfy_kitchen_backend()`.
 
+**Upgrading to 0.5.0.** Close ComfyUI, rename the existing folder from
+`custom_nodes/krea2-intel-xpu` to `custom_nodes/xpu-fast-ops`, and keep a single copy.
+Restart ComfyUI and look for `[xpu-fast-ops] Active` when the backend is enabled.
+New code imports `xpu_fast_ops`. The old `krea2_intel_xpu` package forwards to the
+same modules and caches. The comfy-kitchen backend ID stays `xpu_krea2`.
+
+Builds now place `_krea2_xpu_sycl.pyd` in `xpu_fast_ops/`. An existing binary
+under `krea2_intel_xpu/` still loads if the new location is empty. Keep its
+filename unchanged. Each explicit `XPU_FAST_OPS_*` option below takes precedence
+over its matching `KREA2_XPU_*` alias.
+
 | Environment Switch | Values (Default) | Effect |
 | :--- | :---: | :--- |
-| `KREA2_XPU_ENABLE` | `1` / `0` (`1`) | Master kill-switch without removing the plugin folder |
-| `KREA2_XPU_SCOPE` | `all` / `krea2` (`all`) | `all`: global ComfyUI XPU INT8/ConvRot acceleration; `krea2`: restrict to Krea 2 / Qwen3-VL shapes |
-| `KREA2_XPU_BACKEND` | `auto` / `sycl` / `sycl_only` / `triton` (`auto`) | `sycl_only` declines dispatch if `.pyd` fails to load; `triton` forces Triton-XPU for A/B tests |
-| `KREA2_XPU_PATCH_COMFY_CORE` | `auto` / `0` / `1` (`auto`) | `auto`: probe-first (no duplicate monkeypatches); `0`: pure `comfy_kitchen.registry` only |
-| `KREA2_XPU_SAGE_ATTN` | `auto` / `1` / `0` (`auto`) | Enable/disable Triton-XPU Per-Block INT8 `SageAttention` (auto-protects extreme QK-Norm outliers) |
-| `KREA2_XPU_TILE_MLP` | `auto` / `1` / `0` (`auto`) | Bounds transient MLP VRAM when `seq_len > 4096` on 32 GB UMA laptops |
+| `XPU_FAST_OPS_ENABLE` | `1` / `0` (`1`) | Master kill-switch without removing the plugin folder |
+| `XPU_FAST_OPS_SCOPE` | `all` / `krea2` (`all`) | `all`: global ComfyUI XPU INT8/ConvRot acceleration; `krea2`: restrict to Krea 2 / Qwen3-VL shapes |
+| `XPU_FAST_OPS_BACKEND` | `auto` / `sycl` / `sycl_only` / `triton` (`auto`) | `sycl_only` declines dispatch if `.pyd` fails to load; `triton` forces Triton-XPU for A/B tests |
+| `XPU_FAST_OPS_PATCH_COMFY_CORE` | `auto` / `0` / `1` (`auto`) | `auto`: probe-first (no duplicate monkeypatches); `0`: pure `comfy_kitchen.registry` only |
+| `XPU_FAST_OPS_SAGE_ATTN` | `auto` / `1` / `0` (`auto`) | Enable/disable Triton-XPU Per-Block INT8 `SageAttention` (auto-protects extreme QK-Norm outliers) |
+| `XPU_FAST_OPS_ONEDNN_DIR` | directory | Optional oneDNN root or DLL directory on Windows |
+| `XPU_FAST_OPS_TILE_MLP` | `auto` / `1` / `0` (`auto`) | Bounds transient MLP VRAM when `seq_len > 4096` on 32 GB UMA laptops |
 
 > **Discrete Intel Arc GPUs (e.g., Arc B580 12 GB) + `ComfyUI-OmniXPU` Coexistence**:
 > Keep `OMNIXPU_ENABLE=1` so `aimdo xpu` manages 12 GB VRAM offloading, and disable only overlapping OmniXPU operator flags (`OMNIXPU_ATTENTION=0`, `OMNIXPU_INT8_FFN=0`, `OMNIXPU_KREA2_RMSNORM=0`, `OMNIXPU_KREA2_SWIGLU=0`, etc.) when benchmarking `xpu-fast-ops`. For Xe2 (`bmg-g21`), rebuild with `set KREA2_AOT_DEVICE=bmg-g21` + `scripts\build_sycl_ext_win.cmd`.
@@ -157,7 +165,7 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 | Widescreen Volumetric Lighting Anime | `1536×1024` | 6 | `12.51 s` | `1072 ms` | **`13.58 s`** | `9.5/10` · Gallery-grade ([sample](benchmarks/moss-conservatory-6step-1536x1024.jpg)) |
 | Widescreen Bilingual Cyberpunk Poster | `1536×1024` | 8 | `16.10 s` | `854 ms` | **`16.96 s`** | `9.5/10` · 100% exact typography ([sample](benchmarks/moss-poster-8step-1536x1024.jpg)) |
 
-> **Why ConvRot-Space Online LoRA matters**: Measuring Layer 0 of `lodestones/MOSS-Image-SFT-8-steps-dmd` (`lora_latest.safetensors`) gives `||ΔW||/||W|| = [0.0004, 0.0004, 0.0002, 0.0001]`—**20× smaller than an INT8 quantization step (`1/127 = 0.0078`)**. Merging it directly into INT8 collapses output quality to `1.5/10` (`cos = 0.438`, `14.0 dB` PSNR), whereas our orthogonal ConvRot-Space Online LoRA preserves full `9.5/10` quality with `0` unrotated activation copies (`30 ms` for all 42 `A` projections, `cos = 0.99992` vs FP32).
+> **Timing scope.** MOSS totals include denoising and VAE decoding. They exclude model loading, text encoding and saving the PNG. Comparisons across step counts, CFG settings or VAE precision measure the combined pipeline. To isolate LoRA overhead, hold these settings fixed.
 
 ### 2. Undistilled Base SFT Modes (`1024×1024`, `CFG=3.0`, Official Layer-22 Uncond Skip)
 
@@ -210,17 +218,19 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 
 ## Repository Architecture
 
+See [AGENTS.md](AGENTS.md) for repository layout, validation and contribution guidelines.
+
 | Module | Purpose |
 | :--- | :--- |
 | `sycl/w8a8_convrot_xpu.cpp` & `torch_xpu_binding.cpp` | Native SYCL 2020 (2 KB Ping-Pong SLM RHT256 / RMSNorm+AdaLN / SwiGLU / SiTU / zero-copy 4D BHM / QK-Norm+3&4-Axis RoPE / `64×64` SLM `transpose_2d_i8` / NHWC BF16 VAE) + oneDNN v3.11.2 `s8→bf16` backend |
-| `krea2_intel_xpu/sage_attn_xpu.py` | Xe2/Xe3 Triton-XPU Per-Block INT8 `SageAttention` (`tl.make_tensor_descriptor`, `44–50.4 TFLOPs`) |
-| `krea2_intel_xpu/triton_kernels.py` | Atomic-free Split-K Kronecker-16×16 Triton fallback, v4 fused kernels, weak-ref ConvRot cache |
-| `krea2_intel_xpu/comfy_bridge.py` | Drop-in ComfyUI / `comfy_kitchen.registry` XPU backend (all 5 `input_act` modes, safe fallback) |
-| `krea2_intel_xpu/loader.py` | `FastPinnedSafetensorsReader` (`52.5 GB/s` DMA) + `Krea2UMAEngine` dynamic 32 GB UMA scheduler |
-| `xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot-Space Zero-Copy Online LoRA**, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `16.7×` BF16 `FLUX.2` VAE |
-| `krea2_intel_xpu/` (`krea2_model.py`, `text_encoder.py`, `vae_fast.py`) | Complete **Krea 2 12B** XPU stack (`Qwen3-VL-4B` streaming TE, 878-tensor DiT, 2D NHWC VAE) |
+| `xpu_fast_ops/sage_attn_xpu.py` | Xe2/Xe3 Triton-XPU Per-Block INT8 `SageAttention` (`tl.make_tensor_descriptor`, `44–50.4 TFLOPs`) |
+| `xpu_fast_ops/triton_kernels.py` | Atomic-free Split-K Kronecker-16×16 Triton fallback, v4 fused kernels, weak-ref ConvRot cache |
+| `xpu_fast_ops/comfy_bridge.py` | Drop-in ComfyUI / `comfy_kitchen.registry` XPU backend (all 5 `input_act` modes, safe fallback) |
+| `xpu_fast_ops/loader.py` | `FastPinnedSafetensorsReader` (`52.5 GB/s` DMA) + `Krea2UMAEngine` dynamic 32 GB UMA scheduler |
+| `xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot online LoRA**, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `16.7×` BF16 `FLUX.2` VAE |
+| `xpu_fast_ops/` (`krea2_model.py`, `text_encoder.py`, `vae_fast.py`) | Complete **Krea 2 12B** XPU stack (`Qwen3-VL-4B` streaming TE, 878-tensor DiT, 2D NHWC VAE) |
 | `scripts/` | Turnkey CLIs (`generate_moss_xpu.py`, `generate_krea2_b390.py`, `krea2_session.py`, `download_*_weights.py`, `build_sycl_ext_win.cmd`, `bench_krea2_xpu.py`, `smoke_krea2_b390.py`) |
-| `tests/test_convrot_kernels.py` | **33 real-hardware unit & parity tests** covering SYCL kernels, oneDNN, SageAttention, SiTU, Half-RoPE, ConvRot Online LoRA, UMA engine, and ComfyUI dispatch |
+| [tests/](tests/) | Operator parity, isolated adapter deltas, package aliases, ComfyUI dispatch and native extension loading |
 | `patches/` | Upstream `Comfy-Org/comfy-kitchen` PR #443 notes + 30-line `4.12×` TN layout reproducer |
 
 ---

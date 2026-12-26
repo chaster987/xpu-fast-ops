@@ -24,3 +24,16 @@ krea2_cache/
 *.part
 *.state.json
 HANDOFF.md
+
+# Local inference artifacts and credentials
+/models/
+/outputs/
+/embed_cache/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+.env
+.env.*
+!.env.example
