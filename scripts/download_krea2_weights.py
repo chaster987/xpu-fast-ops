@@ -20,7 +20,7 @@ import urllib.request
 HF_BASE = "https://huggingface.co/Comfy-Org/Krea-2/resolve/main"
 _DEFAULT_CACHE = os.environ.get("KREA2_CACHE_DIR", r"D:\krea2-xpu-cache" if os.path.isdir(r"D:\krea2-xpu-cache") else ".cache")
 MODEL_DIR = os.path.join(_DEFAULT_CACHE, "models")
-UA = "krea2-intel-xpu/0.5"
+UA = "xpu-fast-ops/0.5"
 
 
 def _fetch_range(url: str, start: int, end: int, retries: int = 5, timeout: int = 45) -> bytes:

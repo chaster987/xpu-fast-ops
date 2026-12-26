@@ -19,7 +19,7 @@ import time
 from PIL import Image
 import torch
 
-from krea2_intel_xpu import (
+from xpu_fast_ops import (
 	Krea2SingleStreamDiT,
 	Krea2UMAEngine,
 	QwenImageVAEDecoder2D,

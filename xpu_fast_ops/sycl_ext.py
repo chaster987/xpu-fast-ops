@@ -7,13 +7,16 @@ keeps using its own bundled `sycl9.dll` cleanly with zero runtime conflicts!
 
 from __future__ import annotations
 
+from importlib import import_module
 import logging
 import os
 from typing import Any
 
 import torch
 
-logger = logging.getLogger("krea2_intel_xpu.sycl_ext")
+from xpu_fast_ops._env import get_config
+
+logger = logging.getLogger("xpu_fast_ops.sycl_ext")
 
 _EXT: Any = None
 _TRIED = False
@@ -24,7 +27,7 @@ def _register_onednn_dll_dirs() -> None:
 	if os.name != "nt" or not hasattr(os, "add_dll_directory"):
 		return
 	candidates = [
-		os.environ.get("KREA2_XPU_ONEDNN_DIR", ""),
+		get_config("ONEDNN_DIR", ""),
 		os.environ.get("DNNLROOT", ""),
 		r"C:\Program Files (x86)\Intel\oneAPI\dnnl\latest",
 	]
@@ -41,7 +44,7 @@ def _register_onednn_dll_dirs() -> None:
 
 
 def reset_sycl_ext_cache() -> None:
-	"""Reset cached extension state (useful when changing KREA2_XPU_BACKEND dynamically or in tests)."""
+	"""Reset cached extension state (useful when changing XPU_FAST_OPS_BACKEND dynamically or in tests)."""
 	global _EXT, _TRIED
 	_EXT = None
 	_TRIED = False
@@ -50,7 +53,7 @@ def reset_sycl_ext_cache() -> None:
 def load_sycl_ext() -> Any | None:
 	"""Load `_krea2_xpu_sycl` if built and on an Intel XPU machine; returns None otherwise.
 
-	Honors `KREA2_XPU_BACKEND`:
+	Honors `XPU_FAST_OPS_BACKEND`:
 	- `auto` (default): use native SYCL+oneDNN extension if available, else Triton-XPU fallback.
 	- `triton` / `0` / `none`: skip loading `.pyd` and force Triton-XPU / PyTorch XPU fallback.
 	- `sycl`: prefer native SYCL+oneDNN (logs a warning if unavailable, falls back to Triton-XPU).
@@ -58,7 +61,7 @@ def load_sycl_ext() -> Any | None:
 	  ComfyUI never silently regresses to Triton-XPU over another backend (e.g. OmniXPU).
 	"""
 	global _EXT, _TRIED
-	backend_pref = os.environ.get("KREA2_XPU_BACKEND", "auto").strip().lower()
+	backend_pref = get_config("BACKEND", "auto").strip().lower()
 	if backend_pref in ("triton", "0", "false", "none", "off"):
 		return None
 	if _TRIED:
@@ -68,14 +71,18 @@ def load_sycl_ext() -> Any | None:
 		return None
 	_register_onednn_dll_dirs()
 	try:
-		from krea2_intel_xpu import _krea2_xpu_sycl  # type: ignore[attr-defined]
-
-		_EXT = _krea2_xpu_sycl
-		logger.info("[krea2-intel-xpu] Loaded native SYCL 2020 + Intel oneDNN XPU extension!")
+		try:
+			_EXT = import_module("xpu_fast_ops._krea2_xpu_sycl")
+		except ModuleNotFoundError as exc:
+			# Older packages keep the same compiled PyInit symbol.
+			if exc.name != "xpu_fast_ops._krea2_xpu_sycl":
+				raise
+			_EXT = import_module("krea2_intel_xpu._krea2_xpu_sycl")
+		logger.info("[xpu-fast-ops] Loaded native SYCL 2020 + Intel oneDNN XPU extension!")
 	except Exception as exc:
 		if backend_pref in ("sycl", "sycl_only"):
 			logger.warning(
-				"[krea2-intel-xpu] KREA2_XPU_BACKEND=%s requested, but `_krea2_xpu_sycl` failed to load (%s).",
+				"[xpu-fast-ops] XPU_FAST_OPS_BACKEND=%s requested, but `_krea2_xpu_sycl` failed to load (%s).",
 				backend_pref,
 				exc,
 			)

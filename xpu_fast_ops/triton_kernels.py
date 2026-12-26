@@ -24,12 +24,12 @@ import weakref
 import torch
 import torch.nn.functional as F
 
-from krea2_intel_xpu.reference import (
+from xpu_fast_ops.reference import (
 	build_regular_hadamard,
 	fast_regular_hadamard_radix4,
 	quantize_int8_rowwise_ref,
 )
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
+from xpu_fast_ops.sycl_ext import load_sycl_ext
 
 try:
 	import triton

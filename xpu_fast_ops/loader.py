@@ -29,13 +29,13 @@ from typing import Any
 
 import torch
 
-from krea2_intel_xpu.modules import (
+from xpu_fast_ops.modules import (
 	Krea2FusedMMDiTBlock,
 	Krea2FusedQKVGateProj,
 	Krea2FusedSwiGLUMLP,
 	Krea2INT8ConvRotLinear,
 )
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
+from xpu_fast_ops.sycl_ext import load_sycl_ext
 
 _ST_DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
 	"I8": (torch.int8, 1),

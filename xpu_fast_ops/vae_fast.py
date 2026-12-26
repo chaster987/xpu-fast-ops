@@ -13,7 +13,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
+from xpu_fast_ops.sycl_ext import load_sycl_ext
 
 _BF16_SILU_LUTS: dict[str, torch.Tensor] = {}
 

@@ -1,4 +1,4 @@
-"""Runtime auto-probing & backend telemetry for krea2-intel-xpu (Intel Arc XPU, NVIDIA CUDA, CPU).
+"""Runtime auto-probing & backend telemetry for xpu-fast-ops (Intel Arc XPU, NVIDIA CUDA, CPU).
 
 Automatically probes on first use per device:
 - Whether `torch._int_mm(A, W.t())` (zero-copy TN layout) succeeds AND beats `W.t().contiguous()` (NN).
@@ -13,8 +13,8 @@ import time
 
 import torch
 
-from krea2_intel_xpu.sycl_ext import is_sycl_ext_available, load_sycl_ext
-from krea2_intel_xpu.triton_kernels import TRITON_AVAILABLE
+from xpu_fast_ops.sycl_ext import is_sycl_ext_available, load_sycl_ext
+from xpu_fast_ops.triton_kernels import TRITON_AVAILABLE
 
 
 @dataclass(frozen=True)

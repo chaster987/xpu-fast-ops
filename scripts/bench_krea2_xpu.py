@@ -14,7 +14,7 @@ import time
 import torch
 import torch.nn.functional as F
 
-from krea2_intel_xpu import (
+from xpu_fast_ops import (
 	Krea2FusedQKVGateProj,
 	Krea2FusedSwiGLUMLP,
 	Krea2INT8ConvRotLinear,

@@ -6,16 +6,16 @@ entry, horizontal Q/K/V/Gate projection packing, and zero-BF16-intermediate SwiG
 
 from __future__ import annotations
 
-import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from krea2_intel_xpu.reference import quantize_int8_convrot_weight_ref
-from krea2_intel_xpu.runtime import prefer_tn_for_shape, probe_device
-from krea2_intel_xpu.sage_attn_xpu import is_sage_attn_enabled, sage_attention_prequant_xpu, sage_attention_xpu
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
-from krea2_intel_xpu.triton_kernels import (
+from xpu_fast_ops._env import get_config
+from xpu_fast_ops.reference import quantize_int8_convrot_weight_ref
+from xpu_fast_ops.runtime import prefer_tn_for_shape, probe_device
+from xpu_fast_ops.sage_attn_xpu import is_sage_attn_enabled, sage_attention_prequant_xpu, sage_attention_xpu
+from xpu_fast_ops.sycl_ext import load_sycl_ext
+from xpu_fast_ops.triton_kernels import (
 	ActivationConvRotCache,
 	krea2_w8a8_convrot_linear,
 	krea2_w8a8_fused_mlp_block,
@@ -473,7 +473,7 @@ class Krea2FusedMMDiTBlock(nn.Module):
 		del attn_out, q, k, v_4d, gate
 		# Only the position-wise MLP is tiled by default when seq_len > 4096 (bounds transient gu_bf16
 		# workspace to ~201 MB on 32 GB UMA laptops, preventing WDDM memory-pressure throttling).
-		# Set KREA2_XPU_TILE_MLP=0 on >32 GB machines to run unsplit.
+		# Set XPU_FAST_OPS_TILE_MLP=0 on >32 GB machines to run unsplit.
 		def mlp_part(part):
 			return self.mlp(
 				part, norm_weight=eff_mlp_nw, norm_eps=self.norm_eps,
@@ -481,7 +481,7 @@ class Krea2FusedMMDiTBlock(nn.Module):
 				residual=part, residual_scale=mlp_gate_scale,
 			)
 
-		tile_env = os.environ.get("KREA2_XPU_TILE_MLP", "auto").strip().lower()
+		tile_env = get_config("TILE_MLP", "auto").strip().lower()
 		should_tile = (
 			h.device.type == "xpu"
 			and bsz == 1

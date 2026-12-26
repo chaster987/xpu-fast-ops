@@ -27,7 +27,7 @@ from xpu_fast_ops import (
     query_host_memory,
     sage_attention_prequant_xpu,
 )
-from krea2_intel_xpu.triton_kernels import _hybrid_xpu_gemm_epilogue, build_regular_hadamard
+from xpu_fast_ops.triton_kernels import _hybrid_xpu_gemm_epilogue, build_regular_hadamard
 
 
 def _rms_norm_bf16(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
@@ -447,7 +447,7 @@ class MOSSImageDiT(nn.Module):
         Because ConvRot Hadamard H_256 is orthogonal (`H @ H^T = I`):
           - `mode="online"`: pre-rotates ONLY `A_rot = A @ H_256` and quantizes to INT8, reusing the
             EXACT already-quantized `(xq, xs)` from all 4 fused SYCL kernels with ZERO unrotated
-            activation copies (`+471 MB` VRAM, ~0.08 s/step, 100% reversible & dynamic strength!).
+            activation copies (`+471 MB` VRAM, ~0.08 s/step, strength applied at load time).
           - `mode="merge"`: fuses `W_rot_merged = (W_q * ws) + (scale * B) @ (A @ H_256)` directly in
             rotated space on XPU and re-quantizes per-row to INT8 -> **0 ms runtime overhead & 0 MB extra VRAM!**
         """

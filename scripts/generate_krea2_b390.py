@@ -19,14 +19,14 @@ import time
 from PIL import Image
 import torch
 
-from krea2_intel_xpu import (
+from xpu_fast_ops import (
 	Krea2SingleStreamDiT,
 	QwenImageVAEDecoder2D,
 	best_available_device,
 	is_sycl_ext_available,
 	query_host_memory,
 )
-from krea2_intel_xpu.text_encoder import encode_krea2_prompt
+from xpu_fast_ops.text_encoder import encode_krea2_prompt
 
 
 def _sync(dev: torch.device) -> None:

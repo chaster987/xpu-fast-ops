@@ -11,13 +11,13 @@ import math
 import time
 
 from einops import rearrange
-from krea2_intel_xpu.loader import FastPinnedSafetensorsReader
+from xpu_fast_ops.loader import FastPinnedSafetensorsReader
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from krea2_intel_xpu.loader import Krea2UMAEngine
-from krea2_intel_xpu.modules import _apply_krea2_rope
+from xpu_fast_ops.loader import Krea2UMAEngine
+from xpu_fast_ops.modules import _apply_krea2_rope
 
 
 WAN21_LATENTS_MEAN = (

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(krea2_intel_xpu_sycl LANGUAGES CXX)
+project(xpu_fast_ops_sycl LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

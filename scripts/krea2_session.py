@@ -10,8 +10,8 @@ from collections import OrderedDict
 from pathlib import Path
 import torch
 from PIL import Image
-from krea2_intel_xpu import Krea2SingleStreamDiT, QwenImageVAEDecoder2D, query_host_memory
-from krea2_intel_xpu.text_encoder import encode_krea2_prompt
+from xpu_fast_ops import Krea2SingleStreamDiT, QwenImageVAEDecoder2D, query_host_memory
+from xpu_fast_ops.text_encoder import encode_krea2_prompt
 
 ROOT = Path(os.environ.get("KREA2_CACHE_DIR", r"D:\krea2-xpu-cache" if os.path.isdir(r"D:\krea2-xpu-cache") else ".cache"))
 MODELS = ROOT / 'models'

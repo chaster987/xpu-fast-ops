@@ -49,7 +49,7 @@ if exist "%KREA2_VENV%\Scripts\activate.bat" (
     call "%KREA2_VENV%\Scripts\activate.bat"
     set "KREA2_PYTHON=%KREA2_VENV%\Scripts\python.exe"
 )
-echo [krea2-intel-xpu] Activated %KREA2_VENV% (caches in %KREA2_CACHE_DIR%).
+echo [xpu-fast-ops] Activated %KREA2_VENV% (caches in %KREA2_CACHE_DIR%).
 
 if exist "%KREA2_CACHE_DIR%\include\level_zero\ze_api.h" set "INCLUDE=%KREA2_CACHE_DIR%\include;%INCLUDE%"
 if exist "%KREA2_CACHE_DIR%\include\ze_loader.lib" set "LIB=%KREA2_CACHE_DIR%\include;%LIB%"

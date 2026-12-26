@@ -1,24 +1,17 @@
-"""ConvRot-Space Zero-Copy Online LoRA for INT8 ConvRot DiTs & LLMs (MOSS-Image, Krea 2, Qwen, etc.).
+"""Online LoRA for a linear layer with block-rotated INT8 activations.
 
-Core orthogonal identity (`H @ H^T = I`, `H = H^T` for Regular Hadamard `H_256`):
-    y @ A^T @ B^T = (y @ H) @ (A @ H)^T @ B^T
-
-Why this matters:
-  1. Preserves ultra-small distillation LoRA deltas (e.g. 8-step DMD `||dW||/||W|| = 1e-4..4e-4`,
-     20x smaller than an INT8/BF16 rounding step) that are completely erased if merged into INT8.
-  2. Never breaks fused SYCL kernels (`rmsnorm_adaln_rht256_quant`, `rht256_bhm_quant`,
-     `sigmoid_gate_bhm_rht256_quant`, `situ_rht256_quant`, `swiglu_rht256_quant`): directly reuses
-     the rotated INT8 `(x_q, x_scale)` already produced by those kernels with ZERO unrotated BF16 copies!
-  3. Runs all 42 `A_rot` projections in ~30 ms total via Intel oneDNN INT8 GEMM and accumulates `B`
-     in-place via `addmm_` (2.11x faster than `add_(mm(...))`).
+For orthogonal H, X A.T B.T equals (X H) (A H).T B.T before rounding.
+Quantizing the rotated A lets the adapter reuse the fused backbone's INT8
+codes and row scales. The rank-sized intermediate and B stay in BF16 on
+the native XPU path. No extra unrotated input tensor is required.
 """
 from __future__ import annotations
 
 import torch
 import torch.nn as nn
 
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
-from krea2_intel_xpu.triton_kernels import build_regular_hadamard
+from xpu_fast_ops.sycl_ext import load_sycl_ext
+from xpu_fast_ops.triton_kernels import build_regular_hadamard
 
 
 def rotate_convrot_rows(mat_f32: torch.Tensor, group_size: int = 256) -> torch.Tensor:
@@ -39,7 +32,7 @@ def quantize_rowwise_int8(mat_f32: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 
 
 class ConvRotOnlineLoRA(nn.Module):
-    """Model-agnostic ConvRot-space zero-copy online LoRA adapter for a single linear projection."""
+    """ConvRot online LoRA adapter for a single linear projection."""
 
     def __init__(self, a_rot_q: torch.Tensor, a_rot_scale: torch.Tensor, b_t_bf16: torch.Tensor) -> None:
         super().__init__()

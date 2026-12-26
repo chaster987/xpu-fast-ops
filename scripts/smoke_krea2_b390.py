@@ -19,7 +19,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from krea2_intel_xpu import (
+from xpu_fast_ops import (
 	Krea2FusedMMDiTBlock,
 	Krea2FusedQKVGateProj,
 	Krea2FusedSwiGLUMLP,
@@ -104,7 +104,7 @@ def main() -> None:
 	# 1B. Micro-kernel check for max-occupancy 2KB-SLM SYCL v5 kernels (M=1024, BF16)
 	micro_ms = {}
 	if is_sycl_ext_available() and dev.type == "xpu":
-		from krea2_intel_xpu.sycl_ext import load_sycl_ext
+		from xpu_fast_ops.sycl_ext import load_sycl_ext
 
 		ext = load_sycl_ext()
 		x_m = torch.randn(1024, 6144, device=dev, dtype=torch.bfloat16)

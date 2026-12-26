@@ -10,21 +10,21 @@ Hardware-verified on Intel Arc B390 (Xe3 Panther Lake-H, Triton 3.9.1):
     * `M=4096`: `8.18 ms` (`50.4 TFLOPs`, `1.88x` faster, `cos=0.999996`)
     * `M=6232`: `21.69–22.16 ms` (`43–44 TFLOPs`, `1.59x–1.85x` faster, `cos=0.999996`)
 
-Controlled via `KREA2_XPU_SAGE_ATTN=auto|1|0` (default `auto`). Falls back transparently
+Controlled via `XPU_FAST_OPS_SAGE_ATTN=auto|1|0` (default `auto`). Falls back transparently
 to `F.scaled_dot_product_attention` if unsupported shape, dtype, driver, or disabled.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 
 import torch
 import torch.nn.functional as F
 
-from krea2_intel_xpu.sycl_ext import load_sycl_ext
+from xpu_fast_ops._env import get_config
+from xpu_fast_ops.sycl_ext import load_sycl_ext
 
-logger = logging.getLogger("krea2_intel_xpu")
+logger = logging.getLogger("xpu_fast_ops")
 
 try:
 	import triton
@@ -44,7 +44,7 @@ def is_sage_attn_enabled() -> bool:
 	"""Return True if Triton-XPU INT8 SageAttention is enabled and available."""
 	if _SAGE_RUNTIME_DISABLED or not _TRITON_HAS_TDESC:
 		return False
-	raw = os.environ.get("KREA2_XPU_SAGE_ATTN", "auto").strip().lower()
+	raw = get_config("SAGE_ATTN", "auto").strip().lower()
 	if raw in ("0", "false", "no", "off", "disable", "disabled"):
 		return False
 	return True
@@ -300,7 +300,7 @@ def sage_attention_xpu(
 		if not _SAGE_FALLBACK_LOGGED:
 			_SAGE_FALLBACK_LOGGED = True
 			logger.warning(
-				"[krea2-intel-xpu] Triton-XPU SageAttention unavailable on this driver/GPU (%s: %s); "
+				"[xpu-fast-ops] Triton-XPU SageAttention unavailable on this driver/GPU (%s: %s); "
 				"falling back cleanly to PyTorch XPU SDPA.",
 				type(exc).__name__,
 				exc,

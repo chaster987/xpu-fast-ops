@@ -22,7 +22,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 
 from xpu_fast_ops import FastPinnedSafetensorsReader, load_sycl_ext
-from krea2_intel_xpu.triton_kernels import build_regular_hadamard
+from xpu_fast_ops.triton_kernels import build_regular_hadamard
 
 
 _HADAMARD_CACHE: dict[tuple[int, str, torch.dtype], torch.Tensor] = {}

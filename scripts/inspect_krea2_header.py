@@ -20,13 +20,13 @@ DEFAULT_URL = (
 
 def fetch_safetensors_header(url: str = DEFAULT_URL, timeout: int = 30) -> dict:
 	"""Fetch only the 8-byte length prefix + JSON header via HTTP Range requests."""
-	req0 = urllib.request.Request(url, headers={"Range": "bytes=0-7", "User-Agent": "krea2-intel-xpu/0.1"})
+	req0 = urllib.request.Request(url, headers={"Range": "bytes=0-7", "User-Agent": "xpu-fast-ops/0.1"})
 	with urllib.request.urlopen(req0, timeout=timeout) as resp:
 		header_len = struct.unpack("<Q", resp.read(8))[0]
 
 	req1 = urllib.request.Request(
 		url,
-		headers={"Range": f"bytes=8-{8 + header_len - 1}", "User-Agent": "krea2-intel-xpu/0.1"},
+		headers={"Range": f"bytes=8-{8 + header_len - 1}", "User-Agent": "xpu-fast-ops/0.1"},
 	)
 	with urllib.request.urlopen(req1, timeout=timeout) as resp:
 		raw = resp.read()

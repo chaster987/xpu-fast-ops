@@ -1,10 +1,10 @@
 """Low-coupling ComfyUI & comfy-kitchen Intel XPU INT8/ConvRot integration.
 
 Design principles (addressing real-world ComfyUI 0.50 + Arc B580/B390 feedback):
-1. **General Intel XPU INT8 / ConvRot backend by default (`KREA2_XPU_SCOPE=all`)**:
+1. **General Intel XPU INT8 / ConvRot backend by default (`XPU_FAST_OPS_SCOPE=all`)**:
    Accelerates all compatible `comfy_kitchen` `int8_linear`, `int8_linear_rms_modulated`,
    `quantize_and_rotate_rowwise`, and `quantize_int8_rowwise` calls on Intel XPU (with optional
-   `KREA2_XPU_SCOPE=krea2` to restrict dispatch strictly to Krea 2 / Qwen3-VL ConvRot shapes).
+   `XPU_FAST_OPS_SCOPE=krea2` to restrict dispatch strictly to Krea 2 / Qwen3-VL ConvRot shapes).
 2. **Version-resilient, low-coupling registration**:
    - Uses `comfy_kitchen.registry` public registration + dynamic `FunctionConstraints.call_rules`
      probing so unsupported activations, unknown upstream kwargs, odd group sizes, or scope
@@ -14,10 +14,10 @@ Design principles (addressing real-world ComfyUI 0.50 + Arc B580/B390 feedback):
      `TensorWiseINT8Layout.supports_fast_matmul()` *before* patching: if upstream ComfyUI or
      another plugin (e.g., `ComfyUI-OmniXPU`) already returns `True` on XPU, leaves them untouched!
    - Full runtime controls via environment variables:
-     * `KREA2_XPU_ENABLE=0|1` (default `1`): master switch for ComfyUI / comfy-kitchen integration.
-     * `KREA2_XPU_SCOPE=all|krea2` (default `all`): global XPU INT8 acceleration vs Krea 2 shapes only.
-     * `KREA2_XPU_BACKEND=auto|sycl|triton` (default `auto`): native SYCL+oneDNN vs Triton-XPU.
-     * `KREA2_XPU_PATCH_COMFY_CORE=auto|0|1` (default `auto`): probe-only core unlock vs pure registry.
+     * `XPU_FAST_OPS_ENABLE=0|1` (default `1`): master switch for ComfyUI / comfy-kitchen integration.
+     * `XPU_FAST_OPS_SCOPE=all|krea2` (default `all`): global XPU INT8 acceleration vs Krea 2 shapes only.
+     * `XPU_FAST_OPS_BACKEND=auto|sycl|triton` (default `auto`): native SYCL+oneDNN vs Triton-XPU.
+     * `XPU_FAST_OPS_PATCH_COMFY_CORE=auto|0|1` (default `auto`): probe-only core unlock vs pure registry.
 3. **Standalone library entrypoint (zero custom_nodes hijacking required)**:
    External projects (or `pip install` users) can call `register_comfy_kitchen_backend()` /
    `unregister_comfy_kitchen_backend()` directly without installing into `ComfyUI/custom_nodes/`.
@@ -28,16 +28,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 import inspect
 import logging
-import os
 import types
 from typing import Any
 
 import torch
 import torch.nn.functional as F
 
-from krea2_intel_xpu.sage_attn_xpu import is_sage_attn_enabled
-from krea2_intel_xpu.sycl_ext import is_sycl_ext_available
-from krea2_intel_xpu.triton_kernels import (
+from xpu_fast_ops._env import get_config
+from xpu_fast_ops.sage_attn_xpu import is_sage_attn_enabled
+from xpu_fast_ops.sycl_ext import is_sycl_ext_available
+from xpu_fast_ops.triton_kernels import (
 	fused_convrot_rht_quant_int8,
 	fused_quantize_int8_rowwise,
 	krea2_w8a8_convrot_linear,
@@ -46,11 +46,11 @@ from krea2_intel_xpu.triton_kernels import (
 	krea2_w8a8_swiglu_down_linear,
 )
 
-logger = logging.getLogger("krea2_intel_xpu")
+logger = logging.getLogger("xpu_fast_ops")
 
 BACKEND_NAME = "xpu_krea2"
 _SUPPORTED_INPUT_ACTS = frozenset({None, "none", "swiglu", "situ", "rms_norm", "gelu_tanh"})
-# Canonical Krea 2 12B DiT & Qwen3-VL-4B INT8 ConvRot dimensions for `KREA2_XPU_SCOPE=krea2`.
+# Canonical Krea 2 12B DiT & Qwen3-VL-4B INT8 ConvRot dimensions for `XPU_FAST_OPS_SCOPE=krea2`.
 _KREA2_SCOPE_DIMS = frozenset({1536, 2560, 6144, 9728, 16384})
 _KNOWN_INT8_LINEAR_KWARGS = frozenset({
 	"x",
@@ -82,23 +82,23 @@ _LOGGED_FALLBACKS: set[str] = set()
 
 
 def _env_flag(name: str, default: bool = True) -> bool:
-	raw = os.environ.get(name)
+	raw = get_config(name)
 	if raw is None or not raw.strip():
 		return default
 	return raw.strip().lower() not in ("0", "false", "no", "off", "disable", "disabled")
 
 
 def get_xpu_bridge_config() -> dict[str, Any]:
-	"""Return effective runtime configuration parsed from `KREA2_XPU_*` environment variables."""
-	scope = os.environ.get("KREA2_XPU_SCOPE", "all").strip().lower()
+	"""Return effective runtime configuration parsed from `XPU_FAST_OPS_*` environment variables."""
+	scope = get_config("SCOPE", "all").strip().lower()
 	if scope not in ("all", "krea2"):
 		scope = "all"
-	patch_core = os.environ.get("KREA2_XPU_PATCH_COMFY_CORE", "auto").strip().lower()
+	patch_core = get_config("PATCH_COMFY_CORE", "auto").strip().lower()
 	if patch_core not in ("auto", "0", "1", "false", "true", "off", "on"):
 		patch_core = "auto"
-	backend = os.environ.get("KREA2_XPU_BACKEND", "auto").strip().lower()
+	backend = get_config("BACKEND", "auto").strip().lower()
 	return {
-		"enabled": _env_flag("KREA2_XPU_ENABLE", True),
+		"enabled": _env_flag("ENABLE", True),
 		"scope": scope,
 		"backend": backend,
 		"patch_comfy_core": patch_core,
@@ -137,15 +137,15 @@ def _matches_scope(
 
 
 def _sycl_only_blocked() -> bool:
-	return os.environ.get("KREA2_XPU_BACKEND", "auto").strip().lower() == "sycl_only" and not is_sycl_ext_available()
+	return get_config("BACKEND", "auto").strip().lower() == "sycl_only" and not is_sycl_ext_available()
 
 
 def _check_int8_linear_supported(kwargs: Mapping[str, Any]) -> tuple[bool, str, str]:
 	"""Validate whether our XPU backend supports this `int8_linear` call cleanly."""
-	if not _env_flag("KREA2_XPU_ENABLE", True):
-		return False, "__backend__", "disabled via KREA2_XPU_ENABLE=0"
+	if not _env_flag("ENABLE", True):
+		return False, "__backend__", "disabled via XPU_FAST_OPS_ENABLE=0"
 	if _sycl_only_blocked():
-		return False, "__backend__", "KREA2_XPU_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
+		return False, "__backend__", "XPU_FAST_OPS_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
 
 	for k, v in kwargs.items():
 		if k not in _KNOWN_INT8_LINEAR_KWARGS and v is not None and v is not False:
@@ -188,16 +188,16 @@ def _check_int8_linear_supported(kwargs: Mapping[str, Any]) -> tuple[bool, str, 
 		convrot=convrot,
 		input_act=input_act,
 	):
-		return False, "__scope__", "outside KREA2_XPU_SCOPE=krea2"
+		return False, "__scope__", "outside XPU_FAST_OPS_SCOPE=krea2"
 
 	return True, "", ""
 
 
 def _check_rms_modulated_supported(kwargs: Mapping[str, Any]) -> tuple[bool, str, str]:
-	if not _env_flag("KREA2_XPU_ENABLE", True):
-		return False, "__backend__", "disabled via KREA2_XPU_ENABLE=0"
+	if not _env_flag("ENABLE", True):
+		return False, "__backend__", "disabled via XPU_FAST_OPS_ENABLE=0"
 	if _sycl_only_blocked():
-		return False, "__backend__", "KREA2_XPU_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
+		return False, "__backend__", "XPU_FAST_OPS_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
 
 	for k, v in kwargs.items():
 		if k not in _KNOWN_RMS_MOD_KWARGS and v is not None and v is not False:
@@ -225,16 +225,16 @@ def _check_rms_modulated_supported(kwargs: Mapping[str, Any]) -> tuple[bool, str
 		weight if isinstance(weight, torch.Tensor) else None,
 		convrot=convrot,
 	):
-		return False, "__scope__", "outside KREA2_XPU_SCOPE=krea2"
+		return False, "__scope__", "outside XPU_FAST_OPS_SCOPE=krea2"
 
 	return True, "", ""
 
 
 def _check_quant_supported(kwargs: Mapping[str, Any], *, require_group_256: bool = False) -> tuple[bool, str, str]:
-	if not _env_flag("KREA2_XPU_ENABLE", True):
-		return False, "__backend__", "disabled via KREA2_XPU_ENABLE=0"
+	if not _env_flag("ENABLE", True):
+		return False, "__backend__", "disabled via XPU_FAST_OPS_ENABLE=0"
 	if _sycl_only_blocked():
-		return False, "__backend__", "KREA2_XPU_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
+		return False, "__backend__", "XPU_FAST_OPS_BACKEND=sycl_only but _krea2_xpu_sycl is unavailable"
 	sr = kwargs.get("stochastic_rounding", 0)
 	if sr is not None and sr > 0:
 		return False, "stochastic_rounding", "stochastic rounding handled by fallback backend"
@@ -277,7 +277,7 @@ def _fallback_to_next_backend(func_name: str, args: tuple[Any, ...], kwargs: dic
 
 def _build_kitchen_backend_module() -> types.ModuleType:
 	"""Construct a version-resilient backend module for `comfy_kitchen.registry.BackendRegistry`."""
-	mod = types.ModuleType("krea2_intel_xpu._kitchen_backend")
+	mod = types.ModuleType("xpu_fast_ops._kitchen_backend")
 
 	def int8_linear(
 		x: torch.Tensor,
@@ -395,7 +395,7 @@ def _build_kitchen_backend_module() -> types.ModuleType:
 		except Exception as exc:
 			_log_fallback_once(
 				f"int8_linear:{type(exc).__name__}",
-				"[krea2-intel-xpu] int8_linear fell back to next comfy_kitchen backend due to %s: %s",
+				"[xpu-fast-ops] int8_linear fell back to next comfy_kitchen backend due to %s: %s",
 				type(exc).__name__,
 				exc,
 			)
@@ -422,7 +422,7 @@ def _build_kitchen_backend_module() -> types.ModuleType:
 		except Exception as exc:
 			_log_fallback_once(
 				f"quantize_and_rotate_rowwise:{type(exc).__name__}",
-				"[krea2-intel-xpu] quantize_and_rotate_rowwise fell back due to %s: %s",
+				"[xpu-fast-ops] quantize_and_rotate_rowwise fell back due to %s: %s",
 				type(exc).__name__,
 				exc,
 			)
@@ -442,7 +442,7 @@ def _build_kitchen_backend_module() -> types.ModuleType:
 		except Exception as exc:
 			_log_fallback_once(
 				f"quantize_int8_rowwise:{type(exc).__name__}",
-				"[krea2-intel-xpu] quantize_int8_rowwise fell back due to %s: %s",
+				"[xpu-fast-ops] quantize_int8_rowwise fell back due to %s: %s",
 				type(exc).__name__,
 				exc,
 			)
@@ -495,7 +495,7 @@ def _build_kitchen_backend_module() -> types.ModuleType:
 		except Exception as exc:
 			_log_fallback_once(
 				f"int8_linear_rms_modulated:{type(exc).__name__}",
-				"[krea2-intel-xpu] int8_linear_rms_modulated fell back due to %s: %s",
+				"[xpu-fast-ops] int8_linear_rms_modulated fell back due to %s: %s",
 				type(exc).__name__,
 				exc,
 			)
@@ -595,11 +595,11 @@ def register_comfy_kitchen_backend(*, enable_cuda: bool = False, prepend_priorit
 
 	Can be called directly by standalone applications or companion plugins (e.g. `ComfyUI-OmniXPU`).
 	"""
-	if not _env_flag("KREA2_XPU_ENABLE", True):
+	if not _env_flag("ENABLE", True):
 		return False
 	if _sycl_only_blocked():
 		logger.warning(
-			"[krea2-intel-xpu] KREA2_XPU_BACKEND=sycl_only: `_krea2_xpu_sycl` not available; "
+			"[xpu-fast-ops] XPU_FAST_OPS_BACKEND=sycl_only: `_krea2_xpu_sycl` not available; "
 			"skipping comfy_kitchen.registry registration so ComfyUI keeps its baseline backend."
 		)
 		return False
@@ -656,9 +656,9 @@ def unregister_comfy_kitchen_backend() -> bool:
 def patch_comfyui_xpu_int8(*, enable_cuda: bool = False) -> dict[str, bool]:
 	"""Enable Intel XPU INT8/ConvRot acceleration in ComfyUI & comfy-kitchen with minimal coupling.
 
-	- Honors `KREA2_XPU_ENABLE=0` (clean no-op).
-	- Honors `KREA2_XPU_PATCH_COMFY_CORE=0` (skips ComfyUI core / layout patches, uses registry only).
-	- In default `KREA2_XPU_PATCH_COMFY_CORE=auto` mode, probes whether ComfyUI / `comfy_kitchen`
+	- Honors `XPU_FAST_OPS_ENABLE=0` (clean no-op).
+	- Honors `XPU_FAST_OPS_PATCH_COMFY_CORE=0` (skips ComfyUI core / layout patches, uses registry only).
+	- In default `XPU_FAST_OPS_PATCH_COMFY_CORE=auto` mode, probes whether ComfyUI / `comfy_kitchen`
 	  already allow XPU INT8 before touching them, avoiding duplicate monkeypatches with newer
 	  ComfyUI releases or `ComfyUI-OmniXPU`.
 	"""
@@ -669,7 +669,7 @@ def patch_comfyui_xpu_int8(*, enable_cuda: bool = False) -> dict[str, bool]:
 		"kitchen_registry": False,
 	}
 	if not cfg["enabled"]:
-		logger.info("[krea2-intel-xpu] Disabled via KREA2_XPU_ENABLE=0; skipping all patches.")
+		logger.info("[xpu-fast-ops] Disabled via XPU_FAST_OPS_ENABLE=0; skipping all patches.")
 		return status
 
 	patch_mode = cfg["patch_comfy_core"]
@@ -692,7 +692,7 @@ def patch_comfyui_xpu_int8(*, enable_cuda: bool = False) -> dict[str, bool]:
 				if not already_ok:
 
 					def _supports_int8_compute(device: Any = None) -> bool:
-						if _env_flag("KREA2_XPU_ENABLE", True):
+						if _env_flag("ENABLE", True):
 							dev = device if device is not None else mm.get_torch_device()
 							if getattr(dev, "type", None) == "xpu":
 								return True
@@ -721,7 +721,7 @@ def patch_comfyui_xpu_int8(*, enable_cuda: bool = False) -> dict[str, bool]:
 
 					@classmethod  # type: ignore[misc]
 					def _supports_fast_matmul(cls: type) -> bool:
-						if _env_flag("KREA2_XPU_ENABLE", True) and is_xpu_available():
+						if _env_flag("ENABLE", True) and is_xpu_available():
 							return True
 						return bool(orig_fast())
 

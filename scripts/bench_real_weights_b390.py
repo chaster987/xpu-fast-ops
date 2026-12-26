@@ -22,7 +22,7 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from krea2_intel_xpu import (
+from xpu_fast_ops import (
 	Krea2UMAEngine,
 	best_available_device,
 	is_sycl_ext_available,
@@ -30,8 +30,8 @@ from krea2_intel_xpu import (
 	query_host_memory,
 	w8a8_convrot_linear_ref,
 )
-from krea2_intel_xpu.loader import FastPinnedSafetensorsReader, load_real_krea2_block_pinned
-from krea2_intel_xpu.vae_fast import QwenImageVAEDecoder2D
+from xpu_fast_ops.loader import FastPinnedSafetensorsReader, load_real_krea2_block_pinned
+from xpu_fast_ops.vae_fast import QwenImageVAEDecoder2D
 
 
 def _bench_real_vae(vae_path: str, dev: torch.device) -> dict:
