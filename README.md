@@ -4,11 +4,29 @@
 
 `xpu-fast-ops` closes a critical systems gap in the PyTorch XPU / ComfyUI ecosystem: bringing near-roofline **INT8 ConvRot GEMMs (`87–89%` of Arc B390's 120 TOPS ceiling)**, **Triton-XPU Per-Block INT8 `SageAttention` (`44–50.4 TFLOPs`)**, **ConvRot-Space Zero-Copy Online LoRA**, and **zero-swap 32 GB UMA inference** to Intel Arc integrated and discrete GPUs—both as a drop-in **ComfyUI / `comfy-kitchen` XPU backend** and as standalone multi-model engines for **MOSS-Image 5B** and **Krea 2 12B**.
 
-[Quick Start](#quick-start) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
+[Quick Start](#quick-start) · [ConvRot Online LoRA](#featured-innovation-convrot-space-zero-copy-online-lora) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
 ![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](benchmarks/hero-seaside-train.jpg)
 
 *Generated locally on Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) with `xpu-fast-ops` · Krea 2 12B (`15.37 s` 4-step / `27.04 s` 6-step warm · [Rainy City run log & SHA-256](P1-B390.md)) & MOSS-Image 5B (`7.67–8.93 s` @ `1024²` / `9.34–13.58 s` @ `1536×1024`)*
+
+---
+
+## Featured Innovation: ConvRot-Space Zero-Copy Online LoRA
+
+> **A model-agnostic technique ([`xpu_fast_ops/convrot_lora.py`](xpu_fast_ops/convrot_lora.py)) applicable to MOSS-Image 5B, Krea 2 12B, and any INT8 ConvRot DiT or LLM.**
+
+Modern distillation & fine-tuning LoRAs (such as 8-step DMD LoRAs) have **extremely small weight deltas** (`||ΔW|| / ||W|| = 0.0001–0.0004`—**20× smaller than an INT8 or BF16 rounding step**), creating a classic dilemma for quantized fused-kernel inference:
+
+$$y A^T B^T = (y H)(A H)^T B^T \qquad (H = H^T,\; H H^T = I)$$
+
+| Approach on INT8 ConvRot Models | Fused SYCL Kernels Preserved? | Ultra-Small DMD Delta Preserved? | Real Arc B390 Result (`MOSS-Image 5B`, 8 steps) |
+| :--- | :---: | :---: | :--- |
+| **Merge LoRA into INT8 (`W_q + B@A`)** | Yes | **No** (rounded to zero!) | Collapses to milky fog (`1.5/10`, `cos = 0.438`, `14.0 dB` PSNR) |
+| **Conventional Unmerged Online LoRA** | **No** (must materialize unrotated BF16 `y` to DRAM) | Yes | Breaks `RMSNorm+RHT`, `BHM+RHT`, `SiTU/SwiGLU+RHT` fusion |
+| **`xpu-fast-ops` ConvRot-Space Online LoRA** 🏆 | **100% Yes (0 unrotated copies!)** | **100% Yes (`cos = 0.99992` vs FP32)** | **`9.5/10` quality · `30 ms` for all 42 `A` projs · `7.67–8.93 s` (`1024²`) / `9.34–13.58 s` (`1536×1024`)** |
+
+**How it works:** At load time, only the tiny `lora_down` matrix `A [rank, K]` is rotated by the same Regular Hadamard `H_256` (`A_rot = A @ H_256`) and row-quantized to INT8. At inference time, every layer **directly reuses the rotated INT8 activation `(x_q, x_scale)` already produced by our fused SYCL kernels** via Intel oneDNN INT8 GEMM (`30 ms` total across all 42 layers), while keeping `B` in BF16 and accumulating in-place with `addmm_` (`2.11×` faster than `mm + add_`). Works with hot-swappable style/character/distillation LoRAs on **both MOSS-Image 5B and Krea 2 12B** without ever re-quantizing the base model.
 
 ---
 
