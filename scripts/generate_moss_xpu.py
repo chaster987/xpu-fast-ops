@@ -23,8 +23,9 @@ from PIL import Image
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+_SRC = str(_REPO_ROOT / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from xpu_fast_ops import query_host_memory
 from xpu_fast_ops.moss import (

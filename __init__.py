@@ -16,8 +16,9 @@ import sys
 # ComfyUI 0.50 loads custom nodes via importlib.util.spec_from_file_location without
 # adding the plugin directory to sys.path; ensure `xpu_fast_ops.*` resolves cleanly.
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
-if _PLUGIN_DIR not in sys.path:
-	sys.path.insert(0, _PLUGIN_DIR)
+_SRC_DIR = os.path.join(_PLUGIN_DIR, "src")
+if _SRC_DIR not in sys.path:
+	sys.path.insert(0, _SRC_DIR)
 
 from xpu_fast_ops.comfy_bridge import (
 	get_xpu_bridge_config,

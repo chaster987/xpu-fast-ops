@@ -53,7 +53,7 @@ if not defined TORCH_DIR (echo [build] ERROR: failed to locate PyTorch from %PY_
 if not defined PY_INC (echo [build] ERROR: failed to locate Python include dir from %PY_EXE% & exit /b 1)
 if not exist "%PY_LIB%" (echo [build] ERROR: Python import library not found: %PY_LIB% & exit /b 1)
 if not defined DNNLROOT (echo [build] ERROR: DNNLROOT not set by oneAPI setvars.bat & exit /b 1)
-set "OUT_PYD=%REPO%\xpu_fast_ops\_krea2_xpu_sycl.pyd"
+set "OUT_PYD=%REPO%\src\xpu_fast_ops\_krea2_xpu_sycl.pyd"
 
 echo [build] Compiling _krea2_xpu_sycl.pyd with icpx -fsycl -Xs "-device %KREA2_AOT_DEVICE%" + oneDNN...
 icpx -fsycl -fsycl-targets=spir64_gen -Xs "-device %KREA2_AOT_DEVICE%" -O3 -shared ^

@@ -30,7 +30,7 @@ set "TRITON_CACHE_DIR=%KREA2_CACHE_DIR%\triton"
 set "TORCHINDUCTOR_CACHE_DIR=%KREA2_CACHE_DIR%\inductor"
 set "HF_HOME=%KREA2_CACHE_DIR%\hf"
 set "TORCH_HOME=%KREA2_CACHE_DIR%\torch"
-set "PYTHONPATH=%KREA2_REPO%;%PYTHONPATH%"
+set "PYTHONPATH=%KREA2_REPO%\src;%PYTHONPATH%"
 
 if /I "%~1"=="runtime" goto runtime
 for %%E in (BuildTools Community Professional Enterprise) do (

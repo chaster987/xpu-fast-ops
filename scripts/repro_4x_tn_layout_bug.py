@@ -1,7 +1,7 @@
 """Minimal 30-line reproducer for the 4.12x `weight.T.contiguous()` INT8 regression in comfy-kitchen.
 
 Run on any CUDA (T4/L4/RTX/A100) or Intel XPU (Arc B-series/A-series) GPU:
-    python patches/repro_4x_tn_layout_bug.py
+    python scripts/repro_4x_tn_layout_bug.py
 """
 
 from __future__ import annotations

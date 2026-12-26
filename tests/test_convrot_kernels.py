@@ -681,13 +681,15 @@ def test_root_init_spec_from_file_location_without_sys_path(monkeypatch) -> None
 
 	repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 	init_py = os.path.join(repo_root, "__init__.py")
-	filtered_path = [p for p in sys.path if os.path.abspath(p or ".") != os.path.abspath(repo_root)]
+	src = os.path.join(repo_root, "src")
+	filtered_path = [p for p in sys.path if os.path.abspath(p or ".") not in (repo_root, src)]
 	monkeypatch.setattr(sys, "path", filtered_path)
 	spec = importlib.util.spec_from_file_location("comfy_custom_node_krea2_test", init_py)
 	assert spec is not None and spec.loader is not None
 	mod = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(mod)
-	assert repo_root in sys.path
+	assert sys.path[0] == src
+	assert repo_root not in sys.path
 	assert hasattr(mod, "NODE_CLASS_MAPPINGS")
 
 

@@ -25,6 +25,9 @@ krea2_cache/
 *.state.json
 HANDOFF.md
 
+# Optional local copy of the Windows session launcher
+/Krea2-Session.cmd
+
 # Local inference artifacts and credentials
 /models/
 /outputs/

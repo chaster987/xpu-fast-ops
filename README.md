@@ -6,15 +6,15 @@
 
 [Quick Start](#quick-start) · [ConvRot Online LoRA](#convrot-online-lora-on-intel-xpu) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
-![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](benchmarks/hero-seaside-train.jpg)
+![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](docs/images/hero-seaside-train.jpg)
 
-*Generated locally on Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) with `xpu-fast-ops` · Krea 2 12B (`15.37 s` 4-step / `27.04 s` 6-step warm · [Rainy City run log & SHA-256](P1-B390.md)) & MOSS-Image 5B (`7.67–8.93 s` @ `1024²` / `9.34–13.58 s` @ `1536×1024`)*
+*Generated locally on Intel Arc B390 integrated GPU (Xe3, 32 GB UMA) with `xpu-fast-ops` · Krea 2 12B (`15.37 s` 4-step / `27.04 s` 6-step warm · [Rainy City run log & SHA-256](docs/P1-B390.md)) & MOSS-Image 5B (`7.67–8.93 s` @ `1024²` / `9.34–13.58 s` @ `1536×1024`)*
 
 ---
 
 ## ConvRot Online LoRA on Intel XPU
 
-**[ConvRot online LoRA](xpu_fast_ops/convrot_lora.py)** shares the rotated INT8 input and its row scales between the backbone and the adapter. The [MOSS-Image implementation](xpu_fast_ops/moss/dit.py) runs the down-projection through oneDNN W8A8 and accumulates the BF16 up-projection in place with `addmm_`. This keeps the base weights unchanged and avoids a second full-width, unrotated BF16 input.
+**[ConvRot online LoRA](src/xpu_fast_ops/convrot_lora.py)** shares the rotated INT8 input and its row scales between the backbone and the adapter. The [MOSS-Image implementation](src/xpu_fast_ops/moss/dit.py) runs the down-projection through oneDNN W8A8 and accumulates the BF16 up-projection in place with `addmm_`. This keeps the base weights unchanged and avoids a second full-width, unrotated BF16 input.
 
 For an orthogonal block transform $H$, the unquantized update satisfies
 
@@ -39,7 +39,7 @@ Related implementations include [RunningHub's H3 INT8 pipeline](https://github.c
 
 ## Upstream and Ecosystem Impact
 
-- **Upstream `Comfy-Org/comfy-kitchen` PR [#443](https://github.com/Comfy-Org/comfy-kitchen/pull/443)**: Identified and fixed a `4.12×` INT8 GEMM layout regression (`qweight.t().contiguous()` vs zero-copy `qweight.t()` view) affecting both NVIDIA cuBLASLt IMMA (`35.4 vs 8.6 TOPS`) and Intel oneDNN `format_tag::ba`. Standalone 30-line reproducer in [`patches/repro_4x_tn_layout_bug.py`](patches/repro_4x_tn_layout_bug.py).
+- **Upstream `Comfy-Org/comfy-kitchen` PR [#443](https://github.com/Comfy-Org/comfy-kitchen/pull/443)**: Identified and fixed a `4.12×` INT8 GEMM layout regression (`qweight.t().contiguous()` vs zero-copy `qweight.t()` view) affecting both NVIDIA cuBLASLt IMMA (`35.4 vs 8.6 TOPS`) and Intel oneDNN `format_tag::ba`. Standalone 30-line reproducer in [`scripts/repro_4x_tn_layout_bug.py`](scripts/repro_4x_tn_layout_bug.py).
 - **Drop-In ComfyUI / `comfy-kitchen` Backend**: Covers **100% of `comfy-kitchen`'s 5 `input_act` modes** (`none`, `gelu_tanh`, `swiglu`, `situ`, `rms_norm`) with version-resilient `FunctionConstraints`, clean fallback to `ComfyUI-OmniXPU` / `triton` / `eager`, and full backward compatibility with former `krea2_intel_xpu` imports & `KREA2_XPU_*` env vars.
 - **Companion Xe3 ESIMD Hardware Lab**: [`chaster987/krea2-xe3-esimd`](https://github.com/chaster987/krea2-xe3-esimd) documents raw Xe3 register `dpas.s8` (`118.97 TOPS`), 2D copy (`125.58 GB/s`), and empirical proofs of where oneDNN / Triton-XPU beat hand-written ESIMD.
 
@@ -47,7 +47,7 @@ Related implementations include [RunningHub's H3 INT8 pipeline](https://github.c
 
 ## Performance at a Glance
 
-Windows 11 · Intel Arc B390 (`Xe3`, 32 GB shared memory) · All **33 / 33 `pytest`** checks passing on real hardware:
+Windows 11 · Intel Arc B390 (`Xe3`, 32 GB shared memory) · Test suite and hardware checks in [tests/](tests/)
 
 | Model & Mode | Resolution | Baseline / Reference | **xpu-fast-ops** | Speedup / Notes |
 | :--- | :---: | :---: | :---: | :--- |
@@ -56,11 +56,16 @@ Windows 11 · Intel Arc B390 (`Xe3`, 32 GB shared memory) · All **33 / 33 `pyte
 | **MOSS-Image 5B** (Undistilled 25-step CFG=3, Spectrum Turbo) | `1024×1024` | `55.37 s` (exact 25-step BF16 SDPA) | **`29.66 s`** (+ `0.55 s` BF16 VAE) | **`1.87×` vs 25-step BF16** (`~3.7×` vs 50-step), 27/27 CN chars exact |
 | **FLUX.2 Small VAE** (`channels_last` BF16 vs FP32) | `1024×1024` | `9,388.6 ms` (official FP32) | **`563.3 ms`** | **`16.7×` faster**, `PSNR = 48.05 dB`, `MAE = 0.57/255` |
 | **Krea 2 12B** (4-step Turbo, SageV7 + Block-0 Guard) | `1536×1024` | `17.42 s` (exact BF16 SDPA warm avg) | **`15.37 s` best / `16.46 s` ABBA avg** | `34.74 dB` PSNR (`cos = 0.999318`), `18/28` resident |
-| **Krea 2 12B** (6-step Anime, `seed 682`) | `1536×1024` | `34.86 s` (unoptimized warm) | **`27.04 s`** warm (`48.29 s` cold) | Identical PNG SHA-256 (`P1-B390.md`) |
+| **Krea 2 12B** (6-step Anime, `seed 682`) | `1536×1024` | `34.86 s` (unoptimized warm) | **`27.04 s`** warm (`48.29 s` cold) | Identical PNG SHA-256 ([run log](docs/P1-B390.md)) |
 
 ---
 
 ## Quick Start
+
+Run commands from the repository root in an environment with PyTorch XPU.
+The Windows activation script and the ComfyUI entry point add `src/` automatically.
+For Python scripts in other environments, run `python -m pip install -e . --no-deps`
+once after upgrading, or point `PYTHONPATH` at `<repo>/src`.
 
 ### 1. Build Native SYCL Extension & Verify Tests (Windows 11 + Intel Arc XPU)
 Set `KREA2_VENV` (your PyTorch XPU venv) and `KREA2_CACHE_DIR` (defaults to `D:\krea2-xpu-cache` or `./.cache`), then:
@@ -84,7 +89,7 @@ python scripts\generate_moss_xpu.py --prompt "A sleek futuristic poster reading:
 python scripts\generate_moss_xpu.py --prompt "Masterpiece widescreen 2D anime..." --width 1536 --height 1024 --steps 6 --cfg 1.0 --lora D:\moss-image-cache\models\loras\moss_8step_dmd_lora_latest.safetensors --lora-strength 0.7
 ```
 
-### 3. Run Krea 2 12B End-to-End (`scripts/generate_krea2_b390.py` & `Krea2-Session.cmd`)
+### 3. Run Krea 2 12B End-to-End
 ```cmd
 call scripts\activate_xpu_env.cmd
 python scripts\download_krea2_weights.py --mode full
@@ -92,7 +97,11 @@ python scripts\download_krea2_weights.py --mode vae
 python scripts\download_krea2_weights.py --mode te
 python scripts\generate_krea2_b390.py --prompt "a red fox in snow, photo" --width 1536 --height 1024 --seed 42 --out fox.png
 ```
-Or launch **`Krea2-Session.cmd`** for an interactive resident session (prompt LRU cache, dynamic UMA resident budget, async CPU VAE preload). To reproduce `benchmarks/rainy-city-682.png`, paste into `Krea2-Session.cmd`:
+Launch [`scripts/Krea2-Session.cmd`](scripts/Krea2-Session.cmd) for a resident session
+with prompt caching, a dynamic memory budget and asynchronous VAE preload.
+If a shortcut expects the old path, copy the launcher to the repository root.
+Paste this line into the session to reproduce [Rainy City](docs/images/rainy-city-682.png).
+
 ```json
 {"prompt":"Atmospheric hand drawn anime key visual, rainy night in a steep hillside city, a young adult woman with a long black ponytail in a red raincoat carrying a transparent umbrella, seen from behind on wet stone steps, glowing amber lanterns and tiny storefronts, electric blue rooftops in mist, dramatic perspective, luminous reflections, exquisite line art, cel shaded character, painterly detail, no text","seed":682,"steps":6,"width":1536,"height":1024}
 ```
@@ -106,10 +115,12 @@ Restart ComfyUI and look for `[xpu-fast-ops] Active` when the backend is enabled
 New code imports `xpu_fast_ops`. The old `krea2_intel_xpu` package forwards to the
 same modules and caches. The comfy-kitchen backend ID stays `xpu_krea2`.
 
-Builds now place `_krea2_xpu_sycl.pyd` in `xpu_fast_ops/`. An existing binary
-under `krea2_intel_xpu/` still loads if the new location is empty. Keep its
-filename unchanged. Each explicit `XPU_FAST_OPS_*` option below takes precedence
-over its matching `KREA2_XPU_*` alias.
+New builds write `_krea2_xpu_sycl.pyd` to `src/xpu_fast_ops/`. After a Git update,
+the plugin can still load this file from the former top-level `xpu_fast_ops/` or
+`krea2_intel_xpu/` directory. Keep the filename unchanged and use a binary built
+for your GPU and Python/PyTorch environment.
+
+Each explicit `XPU_FAST_OPS_*` option below takes precedence over its matching `KREA2_XPU_*` alias.
 
 | Environment Switch | Values (Default) | Effect |
 | :--- | :---: | :--- |
@@ -133,19 +144,19 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 <table>
   <tr>
     <td width="34%" align="center">
-      <img src="benchmarks/moss-conservatory-6step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 6-step volumetric god rays" />
+      <img src="docs/images/moss-conservatory-6step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 6-step volumetric god rays" />
       <br />
       <b>1536×1024 · 6 steps · <code>13.58 s</code></b><br />
       <sub>5-step: <code>11.32 s</code> · Online ConvRot LoRA</sub>
     </td>
     <td width="34%" align="center">
-      <img src="benchmarks/moss-poster-8step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 8-step bilingual poster" />
+      <img src="docs/images/moss-poster-8step-1536x1024.jpg" alt="MOSS-Image 5B 1536x1024 8-step bilingual poster" />
       <br />
       <b>1536×1024 · 8 steps · <code>16.96 s</code></b><br />
       <sub>Bilingual CN/EN · 100% zero typos</sub>
     </td>
     <td width="32%" align="center">
-      <img src="benchmarks/moss-note-7step-1024.jpg" alt="MOSS-Image 5B 1024x1024 7-step handwritten Chinese" />
+      <img src="docs/images/moss-note-7step-1024.jpg" alt="MOSS-Image 5B 1024x1024 7-step handwritten Chinese" />
       <br />
       <b>1024×1024 · 7 steps · <code>8.93 s</code></b><br />
       <sub>6-step: <code>7.67 s</code> · 27/27 CN chars exact</sub>
@@ -159,11 +170,11 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | Handwritten Chinese Sticky Note | `1024×1024` | 6 | `7.13 s` | `543 ms` | **`7.67 s`** | `8.0/10` · 27/27 Chinese chars exact |
 | Bilingual Cyberpunk Poster | `1024×1024` | 6 | `7.30 s` | `534 ms` | **`7.83 s`** | `8.5/10` · 100% exact CN/EN typography |
-| Handwritten Chinese Sticky Note (Default) | `1024×1024` | 7 | `8.37 s` | `561 ms` | **`8.93 s`** | `8.5/10` · 27/27 exact ([sample](benchmarks/moss-note-7step-1024.jpg)) |
+| Handwritten Chinese Sticky Note (Default) | `1024×1024` | 7 | `8.37 s` | `561 ms` | **`8.93 s`** | `8.5/10` · 27/27 exact ([sample](docs/images/moss-note-7step-1024.jpg)) |
 | Widescreen Anime Key Visual | `1536×1024` | 4 | `8.50 s` | `845 ms` | **`9.34 s`** | `9.0/10` · Clean `海风站 SEABREEZE` signage |
 | Widescreen Volumetric Lighting Anime | `1536×1024` | 5 | `10.34 s` | `990 ms` | **`11.32 s`** | `9.0/10` · `9.5/10` god rays & caustics |
-| Widescreen Volumetric Lighting Anime | `1536×1024` | 6 | `12.51 s` | `1072 ms` | **`13.58 s`** | `9.5/10` · Gallery-grade ([sample](benchmarks/moss-conservatory-6step-1536x1024.jpg)) |
-| Widescreen Bilingual Cyberpunk Poster | `1536×1024` | 8 | `16.10 s` | `854 ms` | **`16.96 s`** | `9.5/10` · 100% exact typography ([sample](benchmarks/moss-poster-8step-1536x1024.jpg)) |
+| Widescreen Volumetric Lighting Anime | `1536×1024` | 6 | `12.51 s` | `1072 ms` | **`13.58 s`** | `9.5/10` · Gallery-grade ([sample](docs/images/moss-conservatory-6step-1536x1024.jpg)) |
+| Widescreen Bilingual Cyberpunk Poster | `1536×1024` | 8 | `16.10 s` | `854 ms` | **`16.96 s`** | `9.5/10` · 100% exact typography ([sample](docs/images/moss-poster-8step-1536x1024.jpg)) |
 
 > **Timing scope.** MOSS totals include denoising and VAE decoding. They exclude model loading, text encoding and saving the PNG. Comparisons across step counts, CFG settings or VAE precision measure the combined pipeline. To isolate LoRA overhead, hold these settings fixed.
 
@@ -188,7 +199,7 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 | :--- | :---: | :---: | :---: | :--- |
 | **v7 4-Step Turbo (Fused SYCL + SageV7 + Block-0 Guard)** | — | **`15.37 s` best / `16.46 s` ABBA avg** (`3.28 s/it`) | `18 / 28` | **`cos = 0.999318`**, **`PSNR = 34.74 dB`**, `MAE = 2.80/255` vs exact BF16 |
 | **v6/v7 4-Step Turbo (Exact BF16 oneDNN SDPA + Zero-Copy SYCL)** | — | **`16.37 s` best / `17.42 s` ABBA avg** (`3.56 s/it`) | `18 / 28` | Exact BF16 attention baseline (`-5.17 s` vs v5) |
-| **v5 6-Step Anime Key Visual** (`seed 682`, [P1-B390.md](P1-B390.md)) | `48.29 s` | **`27.04 s`** (`25.86 s` sample) | `23 → 19 / 28` | Identical PNG SHA-256 (`53AAD39F…`) |
+| **v5 6-Step Anime Key Visual** (`seed 682`, [P1-B390.md](docs/P1-B390.md)) | `48.29 s` | **`27.04 s`** (`25.86 s` sample) | `23 → 19 / 28` | Identical PNG SHA-256 (`53AAD39F…`) |
 
 ### 2. Core SYCL + oneDNN + Triton-XPU Operator Timings on Arc B390 (`Xe3`, Real Random Tensors)
 
@@ -218,20 +229,20 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 
 ## Repository Architecture
 
-See [AGENTS.md](AGENTS.md) for repository layout, validation and contribution guidelines.
+[Source](src/xpu_fast_ops/) · [CLI tools](scripts/) · [Benchmark data](benchmarks/) · [Experiments and images](docs/) · [Colab notebook](docs/colab/krea2_intel_xpu_colab.ipynb) · [Contributor guide](AGENTS.md)
 
 | Module | Purpose |
 | :--- | :--- |
 | `sycl/w8a8_convrot_xpu.cpp` & `torch_xpu_binding.cpp` | Native SYCL 2020 (2 KB Ping-Pong SLM RHT256 / RMSNorm+AdaLN / SwiGLU / SiTU / zero-copy 4D BHM / QK-Norm+3&4-Axis RoPE / `64×64` SLM `transpose_2d_i8` / NHWC BF16 VAE) + oneDNN v3.11.2 `s8→bf16` backend |
-| `xpu_fast_ops/sage_attn_xpu.py` | Xe2/Xe3 Triton-XPU Per-Block INT8 `SageAttention` (`tl.make_tensor_descriptor`, `44–50.4 TFLOPs`) |
-| `xpu_fast_ops/triton_kernels.py` | Atomic-free Split-K Kronecker-16×16 Triton fallback, v4 fused kernels, weak-ref ConvRot cache |
-| `xpu_fast_ops/comfy_bridge.py` | Drop-in ComfyUI / `comfy_kitchen.registry` XPU backend (all 5 `input_act` modes, safe fallback) |
-| `xpu_fast_ops/loader.py` | `FastPinnedSafetensorsReader` (`52.5 GB/s` DMA) + `Krea2UMAEngine` dynamic 32 GB UMA scheduler |
-| `xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot online LoRA**, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `16.7×` BF16 `FLUX.2` VAE |
-| `xpu_fast_ops/` (`krea2_model.py`, `text_encoder.py`, `vae_fast.py`) | Complete **Krea 2 12B** XPU stack (`Qwen3-VL-4B` streaming TE, 878-tensor DiT, 2D NHWC VAE) |
+| `src/xpu_fast_ops/sage_attn_xpu.py` | Xe2/Xe3 Triton-XPU Per-Block INT8 `SageAttention` (`tl.make_tensor_descriptor`, `44–50.4 TFLOPs`) |
+| `src/xpu_fast_ops/triton_kernels.py` | Atomic-free Split-K Kronecker-16×16 Triton fallback, v4 fused kernels, weak-ref ConvRot cache |
+| `src/xpu_fast_ops/comfy_bridge.py` | Drop-in ComfyUI / `comfy_kitchen.registry` XPU backend (all 5 `input_act` modes, safe fallback) |
+| `src/xpu_fast_ops/loader.py` | `FastPinnedSafetensorsReader` (`52.5 GB/s` DMA) + `Krea2UMAEngine` dynamic 32 GB UMA scheduler |
+| `src/xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot online LoRA**, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `16.7×` BF16 `FLUX.2` VAE |
+| `src/xpu_fast_ops/` (`krea2_model.py`, `text_encoder.py`, `vae_fast.py`) | Complete **Krea 2 12B** XPU stack (`Qwen3-VL-4B` streaming TE, 878-tensor DiT, 2D NHWC VAE) |
 | `scripts/` | Turnkey CLIs (`generate_moss_xpu.py`, `generate_krea2_b390.py`, `krea2_session.py`, `download_*_weights.py`, `build_sycl_ext_win.cmd`, `bench_krea2_xpu.py`, `smoke_krea2_b390.py`) |
 | [tests/](tests/) | Operator parity, isolated adapter deltas, package aliases, ComfyUI dispatch and native extension loading |
-| `patches/` | Upstream `Comfy-Org/comfy-kitchen` PR #443 notes + 30-line `4.12×` TN layout reproducer |
+| [docs/UPSTREAM_PR_COMFY_KITCHEN.md](docs/UPSTREAM_PR_COMFY_KITCHEN.md) | Upstream `Comfy-Org/comfy-kitchen` PR #443 and [TN layout reproducer](scripts/repro_4x_tn_layout_bug.py) |
 
 ---
 

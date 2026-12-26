@@ -23,7 +23,7 @@
 +    result = _int8_matmul_accumulate(x_8, weight.T)
 ```
 
-## Verification (`patches/repro_4x_tn_layout_bug.py`, Tesla T4, Krea 2 `[1024, 6144] @ [6144, 16384]`)
+## Verification (`scripts/repro_4x_tn_layout_bug.py`, Tesla T4, Krea 2 `[1024, 6144] @ [6144, 16384]`)
 - `w.t().contiguous()` per call: `28.9 ms`
 - `w.t().contiguous()` pre-cached (`NN`): `23.977 ms` (`8.6 TOPS`)
 - **`w.t()` zero-copy (`TN`)**: **`5.823 ms` (`35.4 TOPS`, `torch.equal == True`, `4.12×` faster GEMM, 0 extra VRAM)**

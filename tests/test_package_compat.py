@@ -2,6 +2,7 @@
 import importlib
 import importlib.util
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -86,3 +87,46 @@ def test_sycl_paths_share_native_module():
 	if ext is None:
 		pytest.skip("Requires a built extension and Intel XPU")
 	assert importlib.import_module("krea2_intel_xpu._krea2_xpu_sycl") is ext
+
+
+@pytest.mark.parametrize("folder", ["xpu_fast_ops", "krea2_intel_xpu"])
+def test_pre_src_native_lookup(tmp_path, monkeypatch, folder):
+	"""A git pull can leave a .pyd in either old directory, alongside stale Python files."""
+	import shutil
+	from types import ModuleType
+
+	package = Path(__file__).resolve().parents[1] / "src" / "xpu_fast_ops"
+	shim = tmp_path / "src" / "xpu_fast_ops" / "_krea2_xpu_sycl.py"
+	shim.parent.mkdir(parents=True)
+	shutil.copyfile(package / shim.name, shim)
+	(tmp_path / "pyproject.toml").touch()
+	old = tmp_path / folder
+	old.mkdir()
+	(old / shim.name).write_text("raise AssertionError('stale Python file')")
+	name = "_test_checkout._krea2_xpu_sycl"
+	spec = importlib.util.spec_from_file_location(name, shim)
+	module = importlib.util.module_from_spec(spec)
+	monkeypatch.setitem(sys.modules, name, module)
+	monkeypatch.setattr(sys, "platform", "win32")
+	with pytest.raises(ModuleNotFoundError) as missing:
+		spec.loader.exec_module(module)
+	assert missing.value.name == name
+
+	binary = (old / "_krea2_xpu_sycl.pyd").resolve()
+	binary.touch()
+	native = ModuleType(name)
+
+	def native_spec(fullname, path):
+		assert (fullname, path) == (name, binary)
+		return importlib.util.spec_from_loader(name, loader=FakeLoader())
+
+	class FakeLoader:
+		def create_module(self, spec):
+			return native
+
+		def exec_module(self, module):
+			assert module is native
+
+	monkeypatch.setattr(importlib.util, "spec_from_file_location", native_spec)
+	spec.loader.exec_module(module)
+	assert sys.modules[name] is native
