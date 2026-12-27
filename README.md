@@ -14,6 +14,8 @@
 
 ## ConvRot Online LoRA on Intel XPU
 
+**Which LoRA projections can safely use INT8?** [LoRA Precision Lab](https://github.com/chaster987/lora-precision-lab) provides an offline replay of a four-adapter Krea 2 experiment on Arc B390. Rebuild the precision choices with the Python standard library and compare the [six paired renders](https://github.com/chaster987/lora-precision-lab/blob/main/docs/pairs.md). The experiment leaves this backend’s defaults unchanged.
+
 **[ConvRot online LoRA](src/xpu_fast_ops/convrot_lora.py)** shares the rotated INT8 input and its row scales between the backbone and the adapter. The [MOSS-Image implementation](src/xpu_fast_ops/moss/dit.py) runs the down-projection through oneDNN W8A8 and accumulates the BF16 up-projection in place with `addmm_`. This keeps the base weights unchanged and avoids a second full-width, unrotated BF16 input.
 
 For an orthogonal block transform $H$, the unquantized update satisfies
