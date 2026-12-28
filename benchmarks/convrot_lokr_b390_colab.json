@@ -1,0 +1,90 @@
+{
+  "schema": "xpu-fast-ops.convrot_lokr_benchmark.v1",
+  "date": "2026-12-28",
+  "base_model": "Comfy-Org/MOSS-Image moss_image_sft_int8_convrot.safetensors (42 blocks, 5.41 GB)",
+  "dmd_lora": "lodestones/MOSS-Image-SFT-8-steps-dmd lora_latest.safetensors (strength=0.7)",
+  "colab_t4_training_and_audit": {
+    "device": "Tesla T4 High-RAM (14.6 GiB VRAM, 50 GiB RAM, CUDA FP16)",
+    "dataset": "lambdalabs/naruto-blip-captions (16 images @ 512x512, trigger=sks_comicstyle)",
+    "vae_encoder_roundtrip_psnr_db": 45.65,
+    "steps": 120,
+    "training_shootout": {
+      "lokr_f12": {
+        "regimes": {"A": 252, "B": 0, "C": 0},
+        "params": 2792832,
+        "file_mb": 5.43,
+        "wall_s": 434.8,
+        "s_per_step": 3.62,
+        "peak_vram_gib": 6.1,
+        "loss_init10": 0.5053,
+        "loss_end10": 0.4549
+      },
+      "lokr_f16": {
+        "regimes": {"A": 42, "B": 0, "C": 210},
+        "params": 2386944,
+        "file_mb": 4.66,
+        "wall_s": 433.9,
+        "s_per_step": 3.62,
+        "peak_vram_gib": 6.1,
+        "loss_init10": 0.5053,
+        "loss_end10": 0.455
+      },
+      "lora_r16": {
+        "params": 37158912,
+        "file_mb": 70.96,
+        "wall_s": 434.1,
+        "s_per_step": 3.62,
+        "peak_vram_gib": 6.49,
+        "loss_init10": 0.5052,
+        "loss_end10": 0.455
+      }
+    },
+    "isolated_delta_audit": {
+      "lokr_f12": {"mean_dW_over_W": 0.00259, "int8_merge_rel_err": 1.0141, "convrot_online_rel_err": 0.0103, "convrot_online_cos": 0.999944},
+      "lokr_f16": {"mean_dW_over_W": 0.00251, "int8_merge_rel_err": 1.0174, "convrot_online_rel_err": 0.0093, "convrot_online_cos": 0.999954},
+      "lora_r16": {"mean_dW_over_W": 0.00235, "int8_merge_rel_err": 0.9762, "convrot_online_rel_err": 0.0043, "convrot_online_cos": 0.999989}
+    },
+    "kronecker_gram_allocator_50pct_int8": {
+      "q": {"gram_recovery_of_21": 20, "weight_recovery_of_21": 14, "gram_err_share_pct": 1.73, "weight_err_share_pct": 27.56, "oracle_err_share_pct": 1.62},
+      "o": {"gram_recovery_of_21": 21, "weight_recovery_of_21": 15, "gram_err_share_pct": 0.94, "weight_err_share_pct": 74.33, "oracle_err_share_pct": 0.94},
+      "ffn_up_gate": {"gram_recovery_of_21": 21, "weight_recovery_of_21": 17, "gram_err_share_pct": 6.54, "weight_err_share_pct": 11.54, "oracle_err_share_pct": 6.54},
+      "ffn_down": {"gram_recovery_of_21": 21, "weight_recovery_of_21": 18, "gram_err_share_pct": 0.19, "weight_err_share_pct": 0.46, "oracle_err_share_pct": 0.19}
+    },
+    "render_fidelity_512_6step_dmd": {
+      "base_vs_lokr_f12_effect": {"psnr_db": 16.76, "rgb_mae_255": 20.278},
+      "lokr_f12_convrot_regA_vs_exact_fp16": {"psnr_db": 32.33, "rgb_mae_255": 2.665},
+      "lokr_f16_convrot_regC_vs_exact_fp16": {"psnr_db": 28.02, "rgb_mae_255": 3.766}
+    }
+  },
+  "arc_b390_hardware": {
+    "device": "Intel(R) Arc(TM) B390 GPU (Xe3, Windows 11, 32 GB UMA)",
+    "micro_4224_idle_ram45pct": {
+      "lokr_f12_regA": {"ms_per_block": 7.113, "ms_42_layers": 298.7, "vram_42_layers_mb": 4.19},
+      "lokr_f16_regC": {"ms_per_block": 22.311, "ms_42_layers": 937.1, "vram_42_layers_mb": 4.23},
+      "naive_kron_bf16": {"ms_per_block": 36.305, "ms_42_layers": 1524.8, "materialized_vram_42_layers_mb": 9072.0},
+      "online_lora_r128": {"ms_per_block": 6.285, "ms_42_layers": 264.0, "vram_42_layers_mb": 446.37}
+    },
+    "e2e_1024_6step_ram65pct": {
+      "qwen35_encode_s": 10.5,
+      "dit_load_s": 10.76,
+      "dmd_lora_load_s": 2.23,
+      "dmd6_lora_only": {"denoise_s": 9.15, "s_per_step": 1.525, "vae_ms": 681.0, "total_s": 9.83, "xpu_gib": 5.63},
+      "dmd6_plus_lokr_f12": {"lokr_load_s": 0.7, "denoise_s": 11.91, "s_per_step": 1.986, "vae_ms": 1914.0, "total_s": 13.83, "xpu_gib": 5.63},
+      "dmd6_plus_lokr_f16": {"lokr_load_s": 0.84, "denoise_s": 16.39, "s_per_step": 2.732, "vae_ms": 826.0, "total_s": 17.21, "xpu_gib": 5.63}
+    },
+    "native_xpu_training_smoke_512_10steps": {
+      "host_ram_load_pct": 38,
+      "xpu_free_before_gib": 24.38,
+      "preset": "convrot_f12",
+      "trainable_params": 2792832,
+      "file_mb": 5.43,
+      "step1_cold_s": 14.04,
+      "steady_s_per_step": 5.46,
+      "total_10_steps_s": 63.2,
+      "peak_vram_gib": 6.05,
+      "post_train_lokr_reload_s": 0.37,
+      "post_train_preview_1024_6step_denoise_s": 12.24,
+      "post_train_preview_xpu_gib": 5.59
+    }
+  }
+}

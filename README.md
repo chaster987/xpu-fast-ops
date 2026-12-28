@@ -4,7 +4,7 @@
 
 `xpu-fast-ops` closes a critical systems gap in the PyTorch XPU / ComfyUI ecosystem: bringing near-roofline **INT8 ConvRot GEMMs (`87–89%` of Arc B390's 120 TOPS ceiling)**, **Triton-XPU Per-Block INT8 `SageAttention` (`44–50.4 TFLOPs`)**, **ConvRot online LoRA**, and **zero-swap 32 GB UMA inference** to Intel Arc integrated and discrete GPUs—both as a drop-in **ComfyUI / `comfy-kitchen` XPU backend** and as standalone multi-model engines for **MOSS-Image 5B** and **Krea 2 12B**.
 
-[Quick Start](#quick-start) · [ConvRot Online LoRA](#convrot-online-lora-on-intel-xpu) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
+[Quick Start](#quick-start) · [ConvRot Online LoRA & LoKr](#convrot-online-lora--lokr-on-intel-xpu) · [Technical Highlights](#core-engineering-innovations) · [MOSS-Image 5B (<10s)](#moss-image-5b-sub-10s-end-to-end-benchmarks) · [Krea 2 12B](#krea-2-12b-end-to-end-and-operator-benchmarks) · [Upstream Work](#upstream-and-ecosystem-impact) · [Apache 2.0](LICENSE)
 
 ![Anime girl holding a sparkling soda bottle by a sunlit seaside train window](docs/images/hero-seaside-train.jpg)
 
@@ -12,7 +12,7 @@
 
 ---
 
-## ConvRot Online LoRA on Intel XPU
+## ConvRot Online LoRA & LoKr on Intel XPU
 
 **Which LoRA projections can safely use INT8?** [LoRA Precision Lab](https://github.com/chaster987/lora-precision-lab) provides an offline replay of a four-adapter Krea 2 experiment on Arc B390. Rebuild the precision choices with the Python standard library and compare the [six paired renders](https://github.com/chaster987/lora-precision-lab/blob/main/docs/pairs.md). The experiment leaves this backend’s defaults unchanged.
 
@@ -25,6 +25,13 @@ $$X A^T B^T = (X H)(A H)^T B^T, \qquad H H^T = I.$$
 We rotate $A$ once at load time and quantize its rows. Quantization and BF16 rounding still introduce error. MOSS packs Q/K/V and runs four down-projection GEMMs per block across 42 blocks. Other models need matching rotation groups, layouts and integration.
 
 Related implementations include [RunningHub's H3 INT8 pipeline](https://github.com/RH-RunningHub/RH-H3-Infinite/blob/a277e845b2b7441b8648207495296f6715dd2298/kernels/h3_native/h3_int8_pipeline.cu#L95-L102), which also quantizes the rank-space projection, and [Unsloth Studio's expanded INT8 columns](https://github.com/unslothai/unsloth/pull/26434). Our Intel XPU path keeps the rank-space result and the up-projection in BF16 and preserves the backbone's matrix layout.
+
+### ConvRot-Aligned LoKr: Native Intel XPU Fine-Tuning & Zero-Copy Inference ([Full Note](docs/convrot_lokr.md))
+
+**[ConvRot-Aligned LoKr](src/xpu_fast_ops/convrot_lokr.py)** extends rotated-space zero-copy execution to [LyCORIS](https://github.com/KohakuBlueleaf/LyCORIS) Kronecker adapters ($\Delta W = s\,(W_1 \otimes W_2)$) and adds a **zero-`bitsandbytes` native Intel Arc XPU LoKr trainer** ([`scripts/train_moss_lokr.py`](scripts/train_moss_lokr.py)):
+- **Why LoKr fits Windows Intel Arc GPUs**: Freezing the `5.09 GiB` INT8 ConvRot base + per-block checkpointing + bottleneck-space LoKr (`2.79M` params = `~44.6 MB` native FP32 `AdamW` state) trains MOSS-Image 5B natively on **Intel Arc B390 (`Xe3`, `512×512`, BF16)** at **`6.05 GiB` peak VRAM** and **`~5.46 s/step` steady-state**, exporting a standard **`5.43 MB`** LyCORIS `.safetensors` file (fits Arc B580 12 GB, A770 16 GB, and 32 GB UMA laptops with zero `bitsandbytes`/`diffusers`/`transformers` dependencies).
+- **`factor=12` hardware-aligned co-design**: Because ConvRot's $H_{256} = H_4^{\otimes 4}$ is itself a Kronecker power, choosing $256 \mid k_2$ (`factor=12` on MOSS `K=3072` vs default `factor=16`) puts **252/252 projections into zero-butterfly Regime A** (`298.7 ms/42L` & **`4.19 MB` VRAM** on Arc B390 = **`5.10×` faster than naive `torch.kron`**, **`3.14×` faster than default `factor=16`**, and **`+4.31 dB` higher 6-step dual-stack PSNR** `32.33 dB` vs `28.02 dB` against FP16 reference).
+- **INT8 merge collapse & Kronecker-Gram precision allocation**: On real 120-step trained MOSS LoKr weights ($\|\Delta W\|/\|W\| \approx 0.0025$), INT8 weight merging fails (`101.4%` $\Delta Y$ error) while ConvRot online LoKr holds `1.03%` error (`cos = 0.999944`). Extending [LoRA Precision Lab](https://github.com/chaster987/lora-precision-lab)'s Gram identity via `kronecker_gram_error_score` recovers **`83 / 84` (`98.8%`)** Oracle lowest-error blocks from 96 step-1 tokens ([benchmark JSON](benchmarks/convrot_lokr_b390_colab.json)).
 
 ---
 
@@ -89,6 +96,9 @@ python scripts\generate_moss_xpu.py --prompt "A sleek futuristic poster reading:
 
 :: Sub-10s mode with 8-step DMD LoRA via ConvRot online LoRA (~8.9 s @ 1024^2, ~11.3 s @ 1536x1024)
 python scripts\generate_moss_xpu.py --prompt "Masterpiece widescreen 2D anime..." --width 1536 --height 1024 --steps 6 --cfg 1.0 --lora D:\moss-image-cache\models\loras\moss_8step_dmd_lora_latest.safetensors --lora-strength 0.7
+
+:: Native Intel XPU LoKr fine-tuning (~6.05 GiB VRAM, zero bitsandbytes, factor=12 Regime A) + dual-stack preview
+python scripts\train_moss_lokr.py --dataset D:\my_style_images --trigger sks_style --steps 120 --preset convrot_f12 --out D:\moss-image-cache\outputs\my_style_f12.safetensors --preview-prompt "sks_style, portrait under warm lantern light" --dmd-lora D:\moss-image-cache\models\loras\moss_8step_dmd_lora_latest.safetensors
 ```
 
 ### 3. Run Krea 2 12B End-to-End
@@ -240,9 +250,10 @@ Measured on **Intel Arc B390 (32 GB UMA, Windows 11)** with real weights (`moss_
 | `src/xpu_fast_ops/triton_kernels.py` | Atomic-free Split-K Kronecker-16×16 Triton fallback, v4 fused kernels, weak-ref ConvRot cache |
 | `src/xpu_fast_ops/comfy_bridge.py` | Drop-in ComfyUI / `comfy_kitchen.registry` XPU backend (all 5 `input_act` modes, safe fallback) |
 | `src/xpu_fast_ops/loader.py` | `FastPinnedSafetensorsReader` (`52.5 GB/s` DMA) + `Krea2UMAEngine` dynamic 32 GB UMA scheduler |
-| `src/xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot online LoRA**, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `16.7×` BF16 `FLUX.2` VAE |
+| `src/xpu_fast_ops/convrot_lokr.py` | Three-regime **ConvRot-Aligned LoKr** (`ConvRotOnlineLoKr`, `TrainableLoKr`, `convrot_aligned_factors`, `kronecker_gram_error_score`; [tech note](docs/convrot_lokr.md)) |
+| `src/xpu_fast_ops/moss/` (`dit.py`, `text_encoder.py`, `vae.py`) | Complete **MOSS-Image 5B** XPU stack: 42/42 resident DiT, **ConvRot online LoRA + LoKr** dual stacking, Chebyshev **Spectrum** forecasting, streaming `Qwen3.5-9B` hybrid GatedDeltaNet, and `FLUX.2` small VAE encoder + `16.7×` BF16 decoder |
 | `src/xpu_fast_ops/` (`krea2_model.py`, `text_encoder.py`, `vae_fast.py`) | Complete **Krea 2 12B** XPU stack (`Qwen3-VL-4B` streaming TE, 878-tensor DiT, 2D NHWC VAE) |
-| `scripts/` | Turnkey CLIs (`generate_moss_xpu.py`, `generate_krea2_b390.py`, `krea2_session.py`, `download_*_weights.py`, `build_sycl_ext_win.cmd`, `bench_krea2_xpu.py`, `smoke_krea2_b390.py`) |
+| `scripts/` | Turnkey CLIs (`train_moss_lokr.py`, `generate_moss_xpu.py`, `generate_krea2_b390.py`, `krea2_session.py`, `download_*_weights.py`, `build_sycl_ext_win.cmd`, `bench_krea2_xpu.py`, `smoke_krea2_b390.py`) |
 | [tests/](tests/) | Operator parity, isolated adapter deltas, package aliases, ComfyUI dispatch and native extension loading |
 | [docs/UPSTREAM_PR_COMFY_KITCHEN.md](docs/UPSTREAM_PR_COMFY_KITCHEN.md) | Upstream `Comfy-Org/comfy-kitchen` PR #443 and [TN layout reproducer](scripts/repro_4x_tn_layout_bug.py) |
 
