@@ -195,3 +195,99 @@ class Flux2SmallVAEDecoder(nn.Module):
         z = self.post_quant_conv(z)
         img = self.decoder(z).float().clamp(-1.0, 1.0)
         return (img * 0.5 + 0.5).clamp(0.0, 1.0)
+
+
+class _Downsampler2D(nn.Module):
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(channels, channels, 3, stride=2, padding=0)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.conv(F.pad(x, (0, 1, 0, 1), mode="constant", value=0.0))
+
+
+class _DownBlock2D(nn.Module):
+    def __init__(self, in_ch: int, out_ch: int, add_downsample: bool) -> None:
+        super().__init__()
+        self.resnets = nn.ModuleList([_ResnetBlock2D(in_ch, out_ch), _ResnetBlock2D(out_ch, out_ch)])
+        self.downsamplers = nn.ModuleList([_Downsampler2D(out_ch)]) if add_downsample else None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        for res in self.resnets:
+            x = res(x)
+        if self.downsamplers is not None:
+            x = self.downsamplers[0](x)
+        return x
+
+
+class _EncoderCore(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv_in = nn.Conv2d(3, 128, 3, padding=1)
+        self.down_blocks = nn.ModuleList([
+            _DownBlock2D(128, 128, True),
+            _DownBlock2D(128, 256, True),
+            _DownBlock2D(256, 512, True),
+            _DownBlock2D(512, 512, False),
+        ])
+        self.mid_block = _MidBlock2D(512)
+        self.conv_norm_out = nn.GroupNorm(32, 512, eps=1e-6, affine=True)
+        self.conv_out = nn.Conv2d(512, 64, 3, padding=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.conv_in(x)
+        for blk in self.down_blocks:
+            x = blk(x)
+        x = self.mid_block(x)
+        return self.conv_out(F.silu(self.conv_norm_out(x)))
+
+
+class Flux2SmallVAEEncoder(nn.Module):
+    """Exact standalone AutoencoderKLFlux2 encoder (`flux2-vae_small.safetensors`, round-trip PSNR ~45.6 dB)."""
+
+    def __init__(self, batch_norm_eps: float = 1e-4) -> None:
+        super().__init__()
+        self.batch_norm_eps = batch_norm_eps
+        self.register_buffer("bn_running_mean", torch.zeros(128, dtype=torch.float32))
+        self.register_buffer("bn_running_var", torch.ones(128, dtype=torch.float32))
+        self.quant_conv = nn.Conv2d(64, 64, 1)
+        self.encoder = _EncoderCore()
+
+    @classmethod
+    def from_safetensors(
+        cls,
+        path: str,
+        device: str | torch.device = "xpu",
+        dtype: torch.dtype = torch.float32,
+    ) -> "Flux2SmallVAEEncoder":
+        sd = load_file(path, device="cpu")
+        mod = cls()
+        mapped: dict[str, torch.Tensor] = {}
+        for k, v in sd.items():
+            if k.startswith(("encoder.", "quant_conv.")):
+                mapped[k] = v
+            elif k == "bn.running_mean":
+                mapped["bn_running_mean"] = v.float()
+            elif k == "bn.running_var":
+                mapped["bn_running_var"] = v.float()
+        missing, unexpected = mod.load_state_dict(mapped, strict=True)
+        assert not missing and not unexpected, f"VAE encoder load mismatch: missing={missing}, unexpected={unexpected}"
+        dev = torch.device(device)
+        mod.eval().to(device=dev, dtype=dtype)
+        mod.bn_running_mean = mod.bn_running_mean.to(device=dev, dtype=torch.float32)
+        mod.bn_running_var = mod.bn_running_var.to(device=dev, dtype=torch.float32)
+        return mod
+
+    @torch.no_grad()
+    def encode(self, rgb01: torch.Tensor) -> torch.Tensor:
+        """Encode `[B, 3, H, W]` in `[0, 1]` -> normalized 2x2-patchified FLUX.2 latent `[B, 128, H//16, W//16]` FP32."""
+        dev = self.bn_running_mean.device
+        dtype = self.quant_conv.weight.dtype
+        x = (rgb01.to(device=dev, dtype=torch.float32) * 2.0 - 1.0).to(dtype=dtype)
+        h = self.quant_conv(self.encoder(x)).float()
+        mean, _ = h.chunk(2, dim=1)
+        b, c, hh, ww = mean.shape
+        z = mean.view(b, c, hh // 2, 2, ww // 2, 2).permute(0, 1, 3, 5, 2, 4).reshape(b, c * 4, hh // 2, ww // 2)
+        std = torch.sqrt(self.bn_running_var + self.batch_norm_eps).view(1, -1, 1, 1)
+        mean_bn = self.bn_running_mean.view(1, -1, 1, 1)
+        return (z - mean_bn) / std

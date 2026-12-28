@@ -66,6 +66,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--lora", type=str, default="", help="Optional Kohya LoRA safetensors path (ConvRot online mode)")
     ap.add_argument("--lora-strength", type=float, default=0.7)
+    ap.add_argument("--lokr", type=str, default="", help="Optional LyCORIS/KohakuMossTrainer LoKr safetensors path (stacks with --lora)")
+    ap.add_argument("--lokr-strength", type=float, default=1.0)
     ap.add_argument("--no-sage", action="store_true", help="Use exact BF16 SDPA instead of Triton-XPU SageV7")
     ap.add_argument("--spectrum-consec", type=int, default=0, help="Spectrum Chebyshev forecast horizon (0=off, 1=~1.8x)")
     ap.add_argument("--cfg-stop", type=float, default=1.0, help="Stop negative CFG after fraction (e.g. 0.88)")
@@ -95,6 +97,8 @@ def main() -> None:
     dit = MOSSImageDiT.from_safetensors(args.dit, device="xpu", verbose=True)
     if args.lora:
         dit.apply_lora(args.lora, strength=args.lora_strength, mode="online", verbose=True)
+    if args.lokr:
+        dit.apply_lokr(args.lokr, strength=args.lokr_strength, verbose=True)
     vae_dt = torch.bfloat16 if args.vae_dtype == "bf16" else torch.float32
     vae = Flux2SmallVAEDecoder.from_safetensors(args.vae, device="xpu", dtype=vae_dt)
 

@@ -22,6 +22,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from xpu_fast_ops import (
+    ConvRotOnlineLoKr,
     FastPinnedSafetensorsReader,
     load_sycl_ext,
     query_host_memory,
@@ -106,8 +107,9 @@ class MOSSImageFusedBlock(nn.Module):
         self.register_buffer("q_norm_w", q_norm_w)
         self.register_buffer("k_norm_w", k_norm_w)
         self.w_down_is_nn = w_down_is_nn
-        # Optional ConvRot-space online LoRA adapters (ZERO extra activation materialization!)
+        # Optional ConvRot-space online LoRA & LoKr adapters (can stack simultaneously!)
         self.lora_online: dict[str, torch.Tensor] | None = None
+        self.lokr_online: dict[str, ConvRotOnlineLoKr] | None = None
 
     def set_online_lora(
         self,
@@ -127,6 +129,12 @@ class MOSSImageFusedBlock(nn.Module):
     def clear_online_lora(self) -> None:
         self.lora_online = None
 
+    def set_online_lokr(self, adapters: dict[str, ConvRotOnlineLoKr]) -> None:
+        self.lokr_online = adapters
+
+    def clear_online_lokr(self) -> None:
+        self.lokr_online = None
+
     def forward(
         self,
         x: torch.Tensor,
@@ -143,6 +151,7 @@ class MOSSImageFusedBlock(nn.Module):
 
         # 1. Fused RMSNorm + AdaLN + RHT256 -> Packed QKV [9216, 3072]
         lora = self.lora_online
+        lokr = self.lokr_online
         xq, xs = ext.rmsnorm_adaln_rht256_quant(x2d, self.norm1_w, 1e-6, sa, sha)
         qkv_2d = ext.onednn_w8a8_gemm(xq, self.w_qkv, xs, self.ws_qkv, None, None, True, True)
         if lora is not None:
@@ -152,6 +161,16 @@ class MOSSImageFusedBlock(nn.Module):
             qkv_2d[:, 3072:6144].addmm_(hqkv[:, r : 2 * r], lora["b_k_t"])
             qkv_2d[:, 6144:9216].addmm_(hqkv[:, 2 * r :], lora["b_v_t"])
             del hqkv
+        if lokr is not None:
+            if "qkv" in lokr:
+                lokr["qkv"].apply_into(qkv_2d, xq, xs)
+            else:
+                if "q" in lokr:
+                    lokr["q"].apply_into(qkv_2d[:, :3072], xq, xs)
+                if "k" in lokr:
+                    lokr["k"].apply_into(qkv_2d[:, 3072:6144], xq, xs)
+                if "v" in lokr:
+                    lokr["v"].apply_into(qkv_2d[:, 6144:9216], xq, xs)
         del xq, xs
         qkv = qkv_2d.view(1, seq_len, 9216)
         q4 = qkv[:, :, :3072].view(1, seq_len, 24, 128)
@@ -190,6 +209,8 @@ class MOSSImageFusedBlock(nn.Module):
             ho = ext.onednn_w8a8_gemm(oq, lora["aq_o"], os_, lora["as_o"], None, None, True, True)
             h2d.addmm_(ho, lora["b_o_t"] * ga[None, :])
             del ho
+        if lokr is not None and "o" in lokr:
+            lokr["o"].apply_into(h2d, oq, os_, gate=ga)
         del oq, os_
 
         # 4. Fused RMSNorm + AdaLN + RHT256 -> ffn_up_gate -> Fused SYCL SiTU + RHT256 -> ffn_down + residual
@@ -199,6 +220,8 @@ class MOSSImageFusedBlock(nn.Module):
             hug = ext.onednn_w8a8_gemm(mq, lora["aq_ug"], ms, lora["as_ug"], None, None, True, True)
             ug.addmm_(hug, lora["b_ug_t"])
             del hug
+        if lokr is not None and "ffn_up_gate" in lokr:
+            lokr["ffn_up_gate"].apply_into(ug, mq, ms)
         del mq, ms
         dq, ds = ext.situ_rht256_quant(ug[:, :8192], ug[:, 8192:])
         del ug
@@ -211,6 +234,8 @@ class MOSSImageFusedBlock(nn.Module):
             hd = ext.onednn_w8a8_gemm(dq, lora["aq_down"], ds, lora["as_down"], None, None, True, True)
             out2d.addmm_(hd, lora["b_down_t"] * gf[None, :])
             del hd
+        if lokr is not None and "ffn_down" in lokr:
+            lokr["ffn_down"].apply_into(out2d, dq, ds, gate=gf)
         del dq, ds
         return out2d.view(1, seq_len, dim)
 
@@ -526,6 +551,80 @@ class MOSSImageDiT(nn.Module):
             rel_s = f" | L0 ||dW||/||W||={[round(x, 4) for x in delta_rel_norms]}" if delta_rel_norms else ""
             print(f"[MOSS-LoRA] Applied ({mode}, strength={strength}) in {dt:.2f}s | XPU={alloc_gb:.2f} GiB{rel_s}", flush=True)
         return {"lora_load_s": dt, "xpu_gib": alloc_gb}
+
+    @torch.no_grad()
+    def apply_lokr(
+        self,
+        lokr_path: str,
+        *,
+        strength: float = 1.0,
+        verbose: bool = True,
+    ) -> dict[str, object]:
+        """Attach a LyCORIS / KohakuMossTrainer LoKr checkpoint in ConvRot rotated space.
+
+        Can be stacked simultaneously with `apply_lora(..., mode="online")` (e.g., 8-step DMD LoRA
+        + 5-minute character/style LoKr!). Supports both ComfyUI (`diffusion_model.layers.{i}.proj.*`)
+        and LyCORIS (`lora_unet_layers_{i}_proj_*`) key schemas, including fused `qkv`.
+        """
+        t0 = time.perf_counter()
+        dev = self.device
+        regimes: dict[str, int] = {"A": 0, "B": 0, "C": 0}
+        loaded_projs = 0
+
+        with FastPinnedSafetensorsReader(lokr_path, staging_bytes=16 * 1024 * 1024, use_pin_memory=True) as sf:
+            tkeys = sf.tensors
+
+            def find_prefix(layer_idx: int, proj: str) -> str | None:
+                candidates = (
+                    f"diffusion_model.layers.{layer_idx}.proj.{proj}",
+                    f"layers.{layer_idx}.proj.{proj}",
+                    f"lora_unet_layers_{layer_idx}_proj_{proj}",
+                    f"lycoris_layers_{layer_idx}_proj_{proj}",
+                )
+                for p in candidates:
+                    if f"{p}.lokr_w1" in tkeys or f"{p}.lokr_w1_a" in tkeys:
+                        return p
+                return None
+
+            def read_opt(k: str) -> torch.Tensor | None:
+                return sf.read_to_device(k, dev) if k in tkeys else None
+
+            for i in range(len(self.layers)):
+                blk: MOSSImageFusedBlock = self.layers[i]  # type: ignore[assignment]
+                adapters: dict[str, ConvRotOnlineLoKr] = {}
+                for proj in ("qkv", "q", "k", "v", "o", "ffn_up_gate", "ffn_down"):
+                    pref = find_prefix(i, proj)
+                    if pref is None:
+                        continue
+                    ak = f"{pref}.alpha"
+                    alpha = float(sf.read_cpu_small(ak).item()) if ak in tkeys else None
+                    ad = ConvRotOnlineLoKr.from_lokr_weights(
+                        w1=read_opt(f"{pref}.lokr_w1"),
+                        w1_a=read_opt(f"{pref}.lokr_w1_a"),
+                        w1_b=read_opt(f"{pref}.lokr_w1_b"),
+                        w2=read_opt(f"{pref}.lokr_w2"),
+                        w2_a=read_opt(f"{pref}.lokr_w2_a"),
+                        w2_b=read_opt(f"{pref}.lokr_w2_b"),
+                        t2=read_opt(f"{pref}.lokr_t2"),
+                        strength=strength,
+                        alpha=alpha,
+                    )
+                    adapters[proj] = ad
+                    regimes[ad.regime] += 1
+                    loaded_projs += 1
+                blk.set_online_lokr(adapters if adapters else None)
+
+        torch.xpu.synchronize()
+        torch.xpu.empty_cache()
+        dt = time.perf_counter() - t0
+        alloc_gb = torch.xpu.memory_allocated() / (1024 ** 3)
+        if verbose:
+            print(
+                f"[MOSS-LoKr] Applied {loaded_projs} projections (strength={strength}, regimes={regimes}) "
+                f"in {dt:.2f}s | XPU={alloc_gb:.2f} GiB",
+                flush=True,
+            )
+        return {"lokr_load_s": dt, "xpu_gib": alloc_gb, "loaded_projs": loaded_projs, "regimes": regimes}
 
     def build_rope(self, height: int, width: int, text_length: int) -> torch.Tensor:
         """Exact MOSS-Image 4-axis RoPE `[1, H*W + text_len, 128]` FP32."""
