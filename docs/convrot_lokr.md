@@ -8,15 +8,15 @@ This note documents the **ConvRot-Aligned LoKr** training and inference stack in
 
 ## 1. Why LoKr Fits Native Windows Intel Arc XPU Training
 
-Training adapters on Windows Intel Arc GPUs (Arc B580 12 GB, Arc A770 16 GB, Arc B390 32 GB UMA) has historically hit three walls: large BF16 base weights (`>10 GiB`), missing Windows XPU support for `bitsandbytes` 8-bit optimizers, and heavy `diffusers`/`transformers`/`peft` dependencies.
+The Windows results cover an **Arc B390 with 32 GB of shared system memory**. We measured a ten-step training loop. The 120-step comparison used a separate Tesla T4. Training on discrete Arc cards still needs independent validation.
 
 With **frozen INT8 ConvRot base weights** (`5.09 GiB` resident) + per-block activation checkpointing + **bottleneck-space LoKr** (`TrainableLoKr`, zero `torch.kron` materialization):
 - Full 42-layer MOSS-Image 5B `convrot_f12` (`rank=16`) has only **`2,792,832` trainable parameters** (`13.3×` fewer than `rank=16` LoRA's `37.16M`).
 - Pure native PyTorch FP32 `AdamW` (weights + grads + `m, v`) takes only **`~44.6 MB`** total—completely bypassing `bitsandbytes`.
 - **Measured on Intel Arc B390 integrated GPU (`Xe3`, Windows 11, `512×512`, BF16)**:
-  - **Peak XPU VRAM: `6.05 GiB`** (frozen INT8 DiT `5.09 GiB` + LoKr + checkpointed activations).
-  - **Steady-state throughput: `~5.46 s/step`** (step 1 cold compile `14.04 s`, steps 2–10 steady `5.43–5.50 s/step`), exporting a standard **`5.43 MB`** LyCORIS `.safetensors` file.
-  - **Instant post-train zero-copy preview**: reloads the `5.43 MB` LoKr in **`0.37 s`** (`+4.19 MB` XPU RAM) stacked simultaneously with the 8-step DMD LoRA (`5.59 GiB` total) for a `1024×1024` 6-step preview (`12.24 s` denoise) on the same iGPU.
+  - **Peak PyTorch XPU allocation during the training loop: `6.05 GiB`** (frozen INT8 DiT `5.09 GiB` + LoKr + checkpointed activations).
+  - **Steady-state throughput: `~5.46 s/step`** (step 1 cold compile `14.04 s`, steps 2–10 steady `5.43–5.50 s/step`), exporting a standard **`5.43 MiB`** LyCORIS `.safetensors` file.
+  - **Instant post-train zero-copy preview**: reloads the `5.43 MiB` LoKr in **`0.37 s`** (`+4.19 MB` XPU RAM) stacked simultaneously with the 8-step DMD LoRA (`5.59 GiB` total) for a `1024×1024` 6-step preview (`12.24 s` denoise) on the same iGPU.
 
 ---
 
@@ -41,7 +41,7 @@ Controlled 3-way MOSS-Image 5B training on Colab Tesla T4 High-RAM (`lambdalabs/
 
 | Trained Checkpoint (120 steps) | Params | File Size | Peak Train VRAM | Mean $\|\Delta W\|/\|W\|$ | **INT8 Merge $\Delta Y$ RelErr ↓** | **ConvRot Online $\Delta Y$ RelErr ↓** | Online Cosine ↑ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`lokr_f12` (ConvRot-Aligned, 252A)** | `2.79 M` | **`5.43 MB`** | `6.10 GiB` | `0.00259` | **`1.0141`** (collapsed) | **`0.0103`** (`98.5×` lower) | **`0.999944`** |
+| **`lokr_f12` (ConvRot-Aligned, 252A)** | `2.79 M` | **`5.43 MiB`** | `6.10 GiB` | `0.00259` | **`1.0141`** (collapsed) | **`0.0103`** (`98.5×` lower) | **`0.999944`** |
 | `lokr_f16` (Default, 42A + 210C) | `2.39 M` | **`4.66 MB`** | `6.10 GiB` | `0.00251` | **`1.0174`** (collapsed) | **`0.0093`** (`109×` lower) | **`0.999954`** |
 | `lora_r16` (Standard Kohya LoRA) | `37.16 M` | `70.96 MB` | `6.49 GiB` | `0.00235` | `0.9762` (collapsed) | `0.0043` | `0.999989` |
 
@@ -88,14 +88,16 @@ Measured on **Windows 11, Intel Arc B390 (`Xe3`, 32 GB UMA, 65% host RAM load du
 | Configuration | LoKr Load | 6-Step Denoise | s/step (LoKr Delta) | BF16 VAE | Peak XPU VRAM |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `dmd6_lora_only` | — | `9.15 s` | `1.525 s/step` | `681 ms` | `5.63 GiB` |
-| **`dmd6 + colab_lokr_f12` (252A, `5.43 MB`)** | **`0.70 s`** | **`11.91 s`** | **`1.986 s/step` (`+0.461 s/step`)** | `1,914 ms`\* | **`5.63 GiB` (`+0.00 GiB`)** |
+| **`dmd6 + colab_lokr_f12` (252A, `5.43 MiB`)** | **`0.70 s`** | **`11.91 s`** | **`1.986 s/step` (`+0.461 s/step`)** | `1,914 ms`\* | **`5.63 GiB` (`+0.00 GiB`)** |
 | `dmd6 + colab_lokr_f16` (42A+210C, `4.66 MB`) | `0.84 s` | `16.39 s` | `2.732 s/step` (`+1.207 s/step`) | `826 ms` | `5.63 GiB` |
 
-*\*Single-run WDDM memory jitter on that VAE pass (typical `0.6–0.8 s`). Pure 6-step denoising delta confirms `factor=12` cuts real E2E LoKr overhead by **`2.62×`** (`+2.76 s` vs `+7.24 s`).*
+*\*Single-run WDDM memory jitter on that VAE pass (typical `0.6–0.8 s`). In this run, the 6-step denoising delta shows `factor=12` reduced the measured denoising overhead by **`2.62×`** (`+2.76 s` vs `+7.24 s`).*
 
 ---
 
 ## 6. Quick Commands
+
+Follow the [Windows setup and model downloads](../README.md#quick-start) first. These commands assume the example paths and a folder of your own images. The 120-step command illustrates a longer run.
 
 ```cmd
 :: 1. Train a 5.4 MB ConvRot-Aligned (factor=12) MOSS-Image 5B LoKr natively on Intel Arc XPU (~6.05 GiB VRAM!)

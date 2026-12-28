@@ -1,15 +1,10 @@
-"""Native Intel Arc XPU (+ CUDA) ConvRot-Aligned LoKr Trainer for MOSS-Image 5B.
+"""Train a MOSS-Image 5B LoKr adapter on PyTorch XPU or CUDA.
 
-Part of `xpu-fast-ops` — complete zero-dependency (`no bitsandbytes / diffusers / transformers`)
-LoKr fine-tuning + zero-copy online preview pipeline:
-  - Freezes `moss_image_sft_int8_convrot.safetensors` (`~5.1 GiB` INT8 resident) with per-block
-    activation checkpointing (`~6.1 GiB` peak VRAM — fits Intel Arc B390 iGPU, B580 12GB, A770 16GB, T4).
-  - Trains ONLY `2.79M` Kronecker factors (`~44.6 MB` native FP32 AdamW state — completely eliminates
-    Windows Intel XPU's missing `bitsandbytes` bottleneck!).
-  - Defaults to ConvRot-Aligned `factor=12` (100% Regime A across all 252 MOSS projections ->
-    `3.1x` faster zero-butterfly INT8 inference & `+4.3 dB` higher PSNR vs default `factor=16`,
-    at identical training speed and `~5.4 MB` standard LyCORIS `.safetensors` output!).
+The default convrot_f12 preset trains 2.79M parameters with a frozen INT8
+base and per-block activation checkpointing. See docs/convrot_lokr.md for
+the Arc B390 ten-step smoke test and the separate Tesla T4 study.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -368,7 +363,7 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(description="Native Intel Arc XPU (+ CUDA) ConvRot-Aligned LoKr Trainer for MOSS-Image 5B")
     ap.add_argument("--dataset", type=str, default="", help="Folder of images + optional .txt captions")
-    ap.add_argument("--synthetic-smoke", action="store_true", help="Run zero-download 4-image synthetic smoke test")
+    ap.add_argument("--synthetic-smoke", action="store_true", help="Use four synthetic images with the local base model, encoder, tokenizer and VAE")
     ap.add_argument("--trigger", type=str, default="sks_style", help="Trigger token prepended to captions")
     ap.add_argument("--size", type=int, default=512, help="Training resolution (square multiple of 16, default 512)")
     ap.add_argument("--steps", type=int, default=120, help="Optimizer steps (100-300 typical for LoKr)")
